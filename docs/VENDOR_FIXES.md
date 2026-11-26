@@ -13,6 +13,7 @@ See `AGENTS.md` for what a new entry must contain and how to record an upstream 
 | `libaums/` | [magnusja/libaums](https://github.com/magnusja/libaums) | `57fa482` | `b03705d` (last pull) |
 | `disk-engine/src/main/cpp/exfat/` | [relan/exfat](https://github.com/relan/exfat) | see note below | pre-dates this registry |
 | `disk-engine/src/main/cpp/ntfs-3g/` | [tuxera/ntfs-3g](https://github.com/tuxera/ntfs-3g) | `7f0f841` (2026.9.28) | see the section below |
+| `disk-engine/src/main/cpp/libfshfs/` | [libyal/libfshfs](https://github.com/libyal/libfshfs) (its libyal libraries are libfsapfs's) | `ccf175d` (20260922) | see the section below |
 | `disk-engine/src/main/cpp/libfsapfs/` | [libyal/libfsapfs](https://github.com/libyal/libfsapfs) + 16 libyal libraries | `f63c83b` (20260921) | see the section below |
 | `disk-engine/src/test/resources/bitlk/bitlk-images.tar.xz` (test data) | [cryptsetup](https://gitlab.com/cryptsetup/cryptsetup) | `ca4cc7a` | see the section below |
 | `disk-engine/src/main/cpp/` (VeraCrypt primitives, mbedtls) | VeraCrypt / Mbed-TLS | see note below | pre-dates this registry |
@@ -201,6 +202,48 @@ and write, used by `disk-engine/src/main/cpp/ntfs/NtfsNative.cpp`.
 | N1 `ntfsprogs/mkntfs.c` | Built as a library (`OTG_MKNTFS_LIBRARY`): the `NO_NTFS_DEVICE_DEFAULT_IO_OPS` `#error` is skipped, `main()` is compiled out, and `otg_mkntfs()` takes the device operations (NtfsNative.cpp's, which read and write through Kotlin) and the options `mkntfs -F -Q -s -p -H 255 -S 63 [-L] [-c]` would set. `mkntfs_open_partition` allocates the device with those ops instead of `ntfs_device_default_io_ops` on a path. | this commit |
 | N2 `ntfsprogs/mkntfs.c` | `mkntfs_cleanup` frees the cluster-allocation list but left `g_allocation` pointing at it (and leaked `g_upcaseinfo`); as a program that never mattered, but a second format in the same app process walked the freed list. Both are now reset. | this commit |
 | N3 `ntfsprogs/mkntfs.c`, `ntfs/NtfsNative.cpp` | Bad clusters given by the caller, for Format inside BitLocker, whose metadata lies inside the volume and refuses writes. `otg_mkntfs()` takes byte ranges; `otg_reserve_bad()` allocates them as cluster runs before anything else is placed, so the scattered allocations go around them; `otg_skip_bad()` moves `$MFT`, its bitmap, `$MFTMirr` and `$LogFile` past them (NTFS records where each one is, so none has to sit at mkntfs's usual cluster); `$BadClus:$Bad` maps them onto themselves between sparse runs, as chkdsk lists bad clusters, and is not written. Upstream collects bad clusters only from a full format's write errors and never marks them (`TODO: Mark bad blocks as such`). Also: `bitmap_allocate()` for `$MFT` was unchecked, and `mkntfs_cleanup` left `g_mft_lcn` set, which the next format in the same process took as the user's choice of `$MFT` cluster (at the first format's cluster size); it and `g_num_bad_blocks` are now reset. Tested by `BitLockerFormatTest`. | this commit |
+
+---
+
+# `disk-engine/src/main/cpp/libfshfs/`
+
+[libyal/libfshfs](https://github.com/libyal/libfshfs): read-only HFS+ (Mac OS Extended) and
+HFSX, used by `disk-engine/src/main/cpp/hfs/HfsNative.cpp`. The owner approved it on 2026-11-26.
+
+- **Pinned upstream:** `ccf175d11a61b32fd3972b090ce7074cbff7f044` (2026-09-22), the commit
+  behind release `20260922`; pinned 2026-11-26.
+- **What was taken:** the `.c` and `.h` files of `libfshfs/`, `common/` and `include/`, plus
+  `COPYING`, `COPYING.LESSER` and `AUTHORS`, from the release tarball
+  `libfshfs-experimental-20260922.tar.gz` (SHA-256
+  `44e2b92fb9f6e54074615eabeb6908473eb20f00cfd05ca638802ad794c6a067`). Every source file is
+  byte-identical to the tarball and to the pinned commit (checked with `cmp`, file by file).
+  **Not taken:** its 16 libyal libraries. Those in the tarball (libbfio, libcdata, libcerror,
+  libcfile, libclocale, libcnotify, libcpath, libcsplit, libfcache, libfdata, libfdatetime,
+  libfguid, libfmos, libhmac, libuna) are byte-identical to the copies vendored with libfsapfs
+  (checked with `diff -rq`), so libfshfs is compiled against those and they are compiled once.
+  libcthreads, which libfshfs also lists, is used only with multi-threading support, off here as
+  for libfsapfs (`HfsFileSystem` serialises every call). Left out as well: the tools, Python
+  bindings, tests, documentation and build system.
+- **Generated headers.** `./configure` from the release tarball, run with the NDK r26 clang for
+  aarch64, armv7a, x86_64 and i686 with the same options as libfsapfs (`--disable-shared
+  --enable-static --without-libfuse --without-zlib --without-openssl --disable-nls
+  --disable-python --enable-multi-threading-support=no`), produced seven headers; the four
+  `config.h` outputs differed only in `SIZEOF_LONG`, `SIZEOF_SIZE_T` and `_FILE_OFFSET_BITS`,
+  so the checked-in `common/config.h` is the aarch64 output with those three made conditional
+  on `__LP64__`, as libfsapfs's is. The other generated headers were identical across the four.
+- **Why vendored rather than a dependency:** there is no Android build of libfshfs to depend on,
+  as for libfsapfs. Why libfshfs: it is the maintained open-source HFS+ reader in plain C that
+  handles HFS+'s compressed files (decmpfs, through libfmos), and it shares libfsapfs's
+  libraries, so adding it costs its own sources only.
+- **Licence:** LGPL-3.0-or-later (every vendored file's header, and `COPYING.LESSER`); see
+  `README.md`.
+- **Checked:** `HfsRealImageTest` mounts the HFS+ partition of a disk image the owner's Mac made
+  with hdiutil (`CMHFS`) and reads all 9 files with the SHA-256 the Mac took of them.
+
+## Patches
+
+| Area | Patch | Commit |
+|---|---|---|
 
 ---
 
