@@ -102,6 +102,19 @@ class HfsFileSystem private constructor(
     companion object {
         const val READ_ONLY_REASON = "OTG Master reads HFS+ but cannot write to it"
 
+        /**
+         * What HFS+ keeps at the root for itself and Finder never shows: the folders holding the
+         * targets of hard links (to files, and to folders, which Time Machine uses), the
+         * journal's files, and the volume's metadata.
+         */
+        val HIDDEN_AT_ROOT = setOf(
+            // The file hard links' folder is named with four NULs, which libfshfs renders as
+            // U+2400 (the visible "␀"); both spellings are hidden.
+            "\u0000\u0000\u0000\u0000HFS+ Private Data", "\u2400\u2400\u2400\u2400HFS+ Private Data",
+            ".HFS+ Private Directory Data\r",
+            ".journal", ".journal_info_block", ".HFS+ Private Directory Data",
+        )
+
         /** The volume header at byte 1024, or null if [device] does not start an HFS+ or HFSX volume. */
         fun header(device: RawBlockDevice): Header? {
             val bs = device.blockSize
