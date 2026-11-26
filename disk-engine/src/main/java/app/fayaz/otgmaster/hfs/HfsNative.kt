@@ -1,0 +1,46 @@
+package app.fayaz.otgmaster.hfs
+
+import app.fayaz.otgmaster.block.RawBlockDevice
+
+/**
+ * JNI surface of cpp/hfs/HfsNative.cpp (libfshfs, read-only HFS+ and HFSX).
+ *
+ * Calls returning Int return 0 or a byte count on success and a negative errno on failure. Calls
+ * returning an object return null on failure, with the errno in [lastErrno] on the same thread.
+ * None of them is thread-safe; HfsFileSystem serialises them.
+ */
+object HfsNative {
+
+    init {
+        // Host unit tests load a desktop build of the same sources instead.
+        val hostLib = System.getProperty("otg.native.hostlib")
+        if (hostLib != null) System.load(hostLib) else System.loadLibrary("veracrypt-native")
+    }
+
+    /** Volume handle, or 0 with [lastErrno] set if libfshfs cannot open an HFS+ volume there. */
+    @JvmStatic external fun mount(device: RawBlockDevice, sizeBytes: Long): Long
+    @JvmStatic external fun unmount(handle: Long): Int
+    @JvmStatic external fun lastErrno(): Int
+    @JvmStatic external fun volumeLabel(handle: Long): String
+
+    @JvmStatic external fun root(handle: Long): HfsNode?
+    @JvmStatic external fun readDir(handle: Long, id: Long): Array<HfsNode>?
+    @JvmStatic external fun readFile(
+        handle: Long, id: Long, offset: Long, size: Int, buffer: ByteArray, bufferOffset: Int,
+    ): Int
+
+    // Called from native code to reach the block device.
+
+    @JvmStatic
+    fun pread(device: RawBlockDevice, offset: Long, size: Int, dest: ByteArray): Int = try {
+        val bs = device.blockSize
+        val first = offset / bs
+        val last = (offset + size - 1) / bs
+        val blocks = device.readBlocks(first, (last - first + 1).toInt())
+        System.arraycopy(blocks, (offset % bs).toInt(), dest, 0, size)
+        size
+    } catch (e: Exception) {
+        app.fayaz.otgmaster.core.EngineLog.logFailure("hfs-io", "HFS+: reading $size bytes at byte $offset failed", e)
+        -1
+    }
+}

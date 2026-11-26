@@ -62,13 +62,21 @@ object ContainerSessions : MountRegistry {
 
     private fun veraCryptSession(id: String, name: String, uri: Uri, fs: FileSystem,
                                  decrypted: java.io.Closeable, descriptor: java.io.Closeable, format: String = "VeraCrypt",
-                                 device: ChannelBlockDevice? = null, readOnlyReason: String? = READ_ONLY_REASON) =
+                                 device: ChannelBlockDevice? = null, containerReadOnly: String? = READ_ONLY_REASON) =
+        sessionOf(id, name, uri, fs, decrypted, descriptor, format, device,
+            // A filesystem the engine only reads stays read-only in a container opened for writing.
+            containerReadOnly ?: (fs as? app.fayaz.otgmaster.apfs.ApfsFileSystem)?.readOnlyReason
+                ?: (fs as? app.fayaz.otgmaster.hfs.HfsFileSystem)?.readOnlyReason)
+
+    private fun sessionOf(id: String, name: String, uri: Uri, fs: FileSystem, decrypted: java.io.Closeable,
+                          descriptor: java.io.Closeable, format: String, device: ChannelBlockDevice?, readOnlyReason: String?) =
         Session(id, name, uri, format,
             fileSystemName = when (fs) {
                 is app.fayaz.otgmaster.exfat.ExFatFileSystem -> "exFAT"
                 is app.fayaz.otgmaster.ntfs.NtfsFileSystem -> "NTFS"
                 is app.fayaz.otgmaster.ext4.Ext4FileSystem -> "ext4"
                 is app.fayaz.otgmaster.apfs.ApfsFileSystem -> "APFS"
+                is app.fayaz.otgmaster.hfs.HfsFileSystem -> "HFS+"
                 else -> "FAT32"
             },
             capacityBytes = runCatching { fs.capacity }.getOrNull(),
@@ -83,6 +91,7 @@ object ContainerSessions : MountRegistry {
                     is app.fayaz.otgmaster.ntfs.NtfsFileSystem -> fs.unmount()
                     is app.fayaz.otgmaster.ext4.Ext4FileSystem -> fs.unmount()
                     is app.fayaz.otgmaster.apfs.ApfsFileSystem -> fs.unmount()
+                    is app.fayaz.otgmaster.hfs.HfsFileSystem -> fs.unmount()
                     else -> Unit   // libaums' FAT32 writes through at each file's close; nothing to release
                 }
             }
@@ -246,7 +255,7 @@ object ContainerSessions : MountRegistry {
             try {
                 val cached = CachedBlockDevice(decrypted, readAheadBytes = CachedBlockDevice.DEFAULT_READAHEAD_BYTES)
                 val fs = mountOver(cached, readOnlyReason)
-                val session = veraCryptSession(id, displayName, uri, fs, decrypted, descriptor, device = device, readOnlyReason = readOnlyReason)
+                val session = veraCryptSession(id, displayName, uri, fs, decrypted, descriptor, device = device, containerReadOnly = readOnlyReason)
                 synchronized(this) {
                     if (sessions.any { it.id == id }) { session.close(); throw AlreadyOpenException() }
                     touch(id)
@@ -291,7 +300,7 @@ object ContainerSessions : MountRegistry {
                 val cached = CachedBlockDevice(decrypted, readAheadBytes = CachedBlockDevice.DEFAULT_READAHEAD_BYTES)
                 val fs = mountOver(cached, readOnlyReason)
                 val session = veraCryptSession(id, displayName, uri, fs, decrypted, descriptor, format = "LUKS$version",
-                    device = device, readOnlyReason = readOnlyReason)
+                    device = device, containerReadOnly = readOnlyReason)
                 synchronized(this) {
                     if (sessions.any { it.id == id }) { session.close(); throw AlreadyOpenException() }
                     touch(id)

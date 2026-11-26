@@ -611,6 +611,7 @@ object MountCoordinator {
                 is app.fayaz.otgmaster.exfat.ExFatFileSystem -> fs.unmount()
                 is app.fayaz.otgmaster.ntfs.NtfsFileSystem -> fs.unmount()
                 is app.fayaz.otgmaster.apfs.ApfsFileSystem -> fs.unmount()
+                is app.fayaz.otgmaster.hfs.HfsFileSystem -> fs.unmount()
                 // Leaves the clean flag set; a stream of writes keeps it clear (#36).
                 is app.fayaz.otgmaster.ext4.Ext4FileSystem -> fs.unmount()
             }
@@ -642,6 +643,7 @@ object MountCoordinator {
                 is app.fayaz.otgmaster.exfat.ExFatFileSystem -> fs.unmount()
                 is app.fayaz.otgmaster.ntfs.NtfsFileSystem -> fs.unmount()
                 is app.fayaz.otgmaster.apfs.ApfsFileSystem -> fs.unmount()
+                is app.fayaz.otgmaster.hfs.HfsFileSystem -> fs.unmount()
             }
         }
     }

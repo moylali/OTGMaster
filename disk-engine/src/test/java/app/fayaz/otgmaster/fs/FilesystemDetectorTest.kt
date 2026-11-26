@@ -49,11 +49,14 @@ class FilesystemDetectorTest {
         assertTrue(r is DetectedFilesystem.Supported && r.displayName == "APFS")
     }
 
-    @Test fun hfsPlusIsUnsupported() {
-        val data = buf()
-        data[1024] = 0x48; data[1025] = 0x2B
-        val r = FilesystemDetector.detectFromBytes(data)
-        assertTrue(r is DetectedFilesystem.Unsupported && r.displayName == "HFS+")
+    /** HFS+ ("H+") and HFSX ("HX") mount read-only through libfshfs (hfs/HfsFileSystem). */
+    @Test fun hfsPlusAndHfsxAreSupported() {
+        for (second in listOf(0x2B, 0x58)) {
+            val data = buf()
+            data[1024] = 0x48; data[1025] = second.toByte()
+            val r = FilesystemDetector.detectFromBytes(data)
+            assertTrue(r is DetectedFilesystem.Supported && r.displayName == "HFS+")
+        }
     }
 
     @Test fun ext4IsSupported() {

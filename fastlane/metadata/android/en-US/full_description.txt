@@ -5,7 +5,7 @@ Connect an encrypted volume via USB OTG, enter your password or use your fingerp
 FEATURES
 • Multiple Encryption Formats — mount VeraCrypt, LUKS1, LUKS2 and BitLocker volumes (BitLocker with its password, 48-digit recovery key or .BEK key file)
 • Broad File System Support — read and write files on FAT32, exFAT, NTFS and ext4 partitions
-• Mac Drives — read APFS drives, unencrypted or encrypted with a password, case-sensitive or not
+• Mac Drives — read APFS drives, unencrypted or encrypted with a password, case-sensitive or not, and HFS+ (Mac OS Extended) drives
 • Read-Only Mode — optionally mount partitions safely without risking accidental modifications
 • ext4 Repair — a drive that wasn't unmounted cleanly opens read-only; one tap replays its journal, as Linux would, and makes it writable again
 • Auto Mount — automatically unlocks known drives on connect using biometric authentication
@@ -27,6 +27,6 @@ FEATURES
 REQUIREMENTS
 • Android 8.0 (Oreo) or later
 • USB OTG cable or adapter
-• A VeraCrypt, LUKS or BitLocker-encrypted USB drive, or an APFS drive from a Mac
+• A VeraCrypt, LUKS or BitLocker-encrypted USB drive, or an APFS or HFS+ drive from a Mac
 
 OTG Master is free and open source.
