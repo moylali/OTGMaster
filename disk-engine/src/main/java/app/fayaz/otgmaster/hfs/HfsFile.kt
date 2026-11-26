@@ -52,7 +52,8 @@ class HfsFile internal constructor(
 
     override fun listFiles(): Array<UsbFile> {
         if (!isDirectory) throw IOException("Not a directory: $absolutePath")
-        return fs.listDir(node.id).map { HfsFile(fs, this, it) }.toTypedArray()
+        val entries = fs.listDir(node.id).let { e -> if (isRoot) e.filterNot { it.name in HfsFileSystem.HIDDEN_AT_ROOT } else e.toList() }
+        return entries.map { HfsFile(fs, this, it) }.toTypedArray()
     }
 
     override fun read(offset: Long, destination: ByteBuffer) {
