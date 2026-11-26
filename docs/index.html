@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OTG Master</title>
-  <meta name="description" content="Android app to open encrypted USB mass-storage devices for read/write without root. VeraCrypt, LUKS1, LUKS2 and BitLocker with FAT32, exFAT, NTFS and ext4, and Mac APFS drives.">
+  <meta name="description" content="Android app to open encrypted USB mass-storage devices for read/write without root. VeraCrypt, LUKS1, LUKS2 and BitLocker with FAT32, exFAT, NTFS and ext4, and Mac APFS and HFS+ drives.">
   <style>
     :root {
       --bg: #ffffff;
@@ -92,7 +92,7 @@
           <li>VeraCrypt hidden volumes, with hidden volume protection (0.5.1 onwards)</li>
         </ul>
       </li>
-      <li>Read Mac APFS drives, plain or encrypted</li>
+      <li>Read Mac APFS drives, plain or encrypted, and HFS+ (Mac OS Extended) drives</li>
       <li>Format a partition as FAT32, exFAT, ext4 (0.5.0 onwards) or NTFS (0.5.0 onwards)</li>
       <li>Encrypt a partition as VeraCrypt or LUKS2 (0.5.0 onwards), with FAT32, exFAT, ext4 (0.5.0 onwards) or NTFS (0.5.0 onwards) inside</li>
       <li>Make incremental backups using restic (0.5.0 onwards)</li>
@@ -142,7 +142,7 @@
           <li><strong>APFS (Encrypted)</strong>: the password goes to the filesystem reader, which unwraps the volume key itself</li>
         </ul>
       </li>
-      <li>Feeds the decrypted block device into a userspace filesystem reader (FAT32 via libaums, exFAT via a vendored native <code>libexfat</code>, ext4 via a pure-Kotlin driver, NTFS via a vendored <code>libntfs-3g</code>, and APFS, read-only, via a vendored <code>libfsapfs</code>).</li>
+      <li>Feeds the decrypted block device into a userspace filesystem reader (FAT32 via libaums, exFAT via a vendored native <code>libexfat</code>, ext4 via a pure-Kotlin driver, NTFS via a vendored <code>libntfs-3g</code>, APFS, read-only, via a vendored <code>libfsapfs</code>, and HFS+, read-only, via a vendored <code>libfshfs</code>).</li>
       <li>Shows files in the app and through a <code>DocumentsProvider</code>, so other apps (Files, Gallery, etc.) can browse the unlocked volume.</li>
       <li>Formats and encrypts from a mounted drive's actions (on the card when they fit, else under <strong>More actions</strong>), after the user types ERASE:
         <ul>

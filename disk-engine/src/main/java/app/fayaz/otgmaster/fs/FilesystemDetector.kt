@@ -71,8 +71,8 @@ object FilesystemDetector {
             val b0 = data[1024].toInt() and 0xFF
             val b1 = data[1025].toInt() and 0xFF
             if ((b0 == 0x48 && b1 == 0x2B) || (b0 == 0x48 && b1 == 0x58)) {
-                return DetectedFilesystem.Unsupported("HFS+",
-                    "HFS+ (macOS Extended) is not supported. Please reformat as FAT32 or exFAT.")
+                // Read-only, through libfshfs (hfs/HfsFileSystem).
+                return DetectedFilesystem.Supported("HFS+")
             }
         }
 

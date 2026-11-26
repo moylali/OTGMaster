@@ -25,10 +25,11 @@ srcs=("$cpp"/ntfs-3g/libntfs-3g/*.c "$cpp"/ntfs-3g/ntfsprogs/*.c "$cpp"/ntfs-3g/
 apfs_libs=(libfsapfs libbfio libcaes libcdata libcerror libcfile libclocale libcnotify libcpath
            libcsplit libfcache libfdata libfdatetime libfguid libfmos libhmac libuna)
 for l in "${apfs_libs[@]}"; do srcs+=("$cpp"/libfsapfs/"$l"/*.c); done
+srcs+=("$cpp"/libfshfs/libfshfs/*.c "$cpp"/hfs/HfsNative.cpp)
 # The flags below live in this script, so changing one has to rebuild the library too.
 srcs+=(scripts/build_host_native.sh)
 
-if [[ -f "$out" ]] && [[ -z "$(find "${srcs[@]}" "$cpp"/ntfs/config.h "$cpp"/ntfs-3g/include "$cpp"/bitlocker "$cpp"/libfsapfs disk-engine/src/test/cpp -newer "$out" -print -quit)" ]]; then
+if [[ -f "$out" ]] && [[ -z "$(find "${srcs[@]}" "$cpp"/ntfs/config.h "$cpp"/ntfs-3g/include "$cpp"/bitlocker "$cpp"/libfsapfs "$cpp"/libfshfs disk-engine/src/test/cpp -newer "$out" -print -quit)" ]]; then
     echo "$out is up to date"
     exit 0
 fi
@@ -99,6 +100,18 @@ done
 g++ -c -std=c++17 -fPIC -O1 -g -w "${apfs_inc[@]}" -Idisk-engine/src/test/cpp \
     -I"$java_home/include" -I"$java_home/include/linux" "$cpp/apfs/ApfsNative.cpp" -o "$obj/ApfsNative.o" & pids+=($!)
 objs+=("$obj/ApfsNative.o")
+# libfshfs (HFS+): its own sources and configure-generated common/ and include/ first, then the
+# libyal dependencies it shares, byte for byte, with libfsapfs (compiled once above).
+hfs_inc=(-DHAVE_CONFIG_H -I"$cpp/libfshfs/common" -I"$cpp/libfshfs/include" -I"$cpp/libfshfs/libfshfs")
+for l in "${apfs_libs[@]}"; do [[ $l == libfsapfs ]] || hfs_inc+=(-I"$cpp/libfsapfs/$l"); done
+for f in "$cpp"/libfshfs/libfshfs/*.c; do
+    o="$obj/hfs_$(basename "$f" .c).o"
+    gcc -c -fPIC -O1 -g -w "${hfs_inc[@]}" "$f" -o "$o" & pids+=($!)
+    objs+=("$o")
+done
+g++ -c -std=c++17 -fPIC -O1 -g -w "${hfs_inc[@]}" -Idisk-engine/src/test/cpp \
+    -I"$java_home/include" -I"$java_home/include/linux" "$cpp/hfs/HfsNative.cpp" -o "$obj/HfsNative.o" & pids+=($!)
+objs+=("$obj/HfsNative.o")
 # zstd's decoder, with the definitions CMakeLists.txt gives it.
 for f in "$cpp"/zstd/common/*.c "$cpp"/zstd/decompress/*.c; do
     o="$obj/zstd_$(basename "$f" .c).o"

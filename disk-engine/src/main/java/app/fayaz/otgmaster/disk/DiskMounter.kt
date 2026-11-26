@@ -8,6 +8,7 @@ import app.fayaz.otgmaster.block.ReadOnlyBlockDeviceDriver
 import app.fayaz.otgmaster.block.ReadOnlyRawBlockDevice
 import app.fayaz.otgmaster.exfat.ExFatFileSystemCreator
 import app.fayaz.otgmaster.ext4.Ext4FileSystemCreator
+import app.fayaz.otgmaster.hfs.HfsFileSystemCreator
 import app.fayaz.otgmaster.ntfs.NtfsFileSystemCreator
 import me.jahnen.libaums.core.driver.BlockDeviceDriver
 import me.jahnen.libaums.core.driver.ByteBlockDevice
@@ -19,13 +20,13 @@ import me.jahnen.libaums.core.partition.PartitionTableEntry
 /**
  * Mounts the filesystem on a device with the engine's drivers (architecture proposal, F3).
  *
- * [mount] dispatches directly. exFAT, ext2/3/4, NTFS and APFS read the (cached, decrypted) raw
+ * [mount] dispatches directly. exFAT, ext2/3/4, NTFS, APFS and HFS+ read the (cached, decrypted) raw
  * device they are given, block for block. Before, each read went raw → libaums byte device →
  * raw again, through FileSystemFactory. Only FAT32 still goes through libaums' byte adapter,
  * because its driver is libaums' own and reads bytes.
  *
- * The order is the factory's: FAT32, exFAT, ext, NTFS, APFS. Each driver keeps its own way of
- * declining. FAT32, exFAT and ext return nothing, so the next one is tried. NTFS and APFS
+ * The order is the factory's: FAT32, exFAT, ext, NTFS, APFS, HFS+. Each driver keeps its own way of
+ * declining. FAT32, exFAT, ext and HFS+ return nothing, so the next one is tried. NTFS and APFS
  * throw once their signature matched, so the caller can log why that volume would not mount.
  *
  * Read-only is enforced twice. The driver mounts read-only, so it skips housekeeping writes
@@ -39,7 +40,7 @@ object DiskMounter {
 
     private var registered = false
 
-    /** The creators this object has registered with libaums: 4, however often it is asked. */
+    /** The creators this object has registered with libaums: 5, however often it is asked. */
     @Volatile
     internal var registrations = 0
         private set
@@ -52,7 +53,8 @@ object DiskMounter {
         FileSystemFactory.registerFileSystem(Ext4FileSystemCreator(), 2)
         FileSystemFactory.registerFileSystem(NtfsFileSystemCreator(), 2)
         FileSystemFactory.registerFileSystem(ApfsFileSystemCreator(), 2)
-        registrations += 4
+        FileSystemFactory.registerFileSystem(HfsFileSystemCreator(), 2)
+        registrations += 5
         registered = true
     }
 
@@ -71,6 +73,7 @@ object DiskMounter {
         Ext4FileSystemCreator.mount(raw, readOnly)?.let { return it }
         NtfsFileSystemCreator.mount(raw, readOnly)?.let { return it }
         if (ApfsFileSystem.hasSignature(raw.readBlocks(0, 1))) return ApfsFileSystemCreator.mount(raw, password = null)
+        HfsFileSystemCreator.mount(raw)?.let { return it }
         throw FileSystemFactory.UnsupportedFileSystemException()
     }
 

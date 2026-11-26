@@ -12,6 +12,6 @@ class DiskMounterTest {
     @Test
     fun `the drivers are registered once, however often it is asked`() {
         repeat(5) { DiskMounter.ensureRegistered() }
-        assertEquals(4, DiskMounter.registrations)
+        assertEquals(5, DiskMounter.registrations)
     }
 }

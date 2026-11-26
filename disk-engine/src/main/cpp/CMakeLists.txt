@@ -81,6 +81,25 @@ add_library(apfs-jni OBJECT apfs/ApfsNative.cpp)
 target_compile_definitions(apfs-jni PRIVATE HAVE_CONFIG_H)
 target_include_directories(apfs-jni PRIVATE ${APFS_INCS})
 
+# libfshfs (vendored, see docs/VENDOR_FIXES.md): read-only HFS+ and HFSX. Its libyal
+# dependencies are byte-identical to libfsapfs's, so it is built against those sources, compiled
+# once in fsapfs; only libfshfs's own .c files are compiled here, with its own configure-generated
+# common/ and include/ first on the path. Built without multi-threading, as libfsapfs is.
+file(GLOB HFS_SRCS "libfshfs/libfshfs/*.c")
+set(HFS_INCS libfshfs/common libfshfs/include libfshfs/libfshfs)
+foreach(lib ${APFS_LIBS})
+    if(NOT lib STREQUAL "libfsapfs")
+        list(APPEND HFS_INCS libfsapfs/${lib})
+    endif()
+endforeach()
+add_library(fshfs STATIC ${HFS_SRCS})
+target_compile_definitions(fshfs PRIVATE HAVE_CONFIG_H)
+target_include_directories(fshfs PRIVATE ${HFS_INCS})
+target_compile_options(fshfs PRIVATE -w)
+add_library(hfs-jni OBJECT hfs/HfsNative.cpp)
+target_compile_definitions(hfs-jni PRIVATE HAVE_CONFIG_H)
+target_include_directories(hfs-jni PRIVATE ${HFS_INCS})
+
 # serpent (the Linux kernel's bitsliced serpent_generic.c, GPL-2.0-or-later; see
 # serpent/PROVENANCE.md and docs/VENDOR_FIXES.md)
 add_library(serpent STATIC
@@ -138,7 +157,7 @@ target_include_directories(bitlocker PUBLIC bitlocker)
 target_link_libraries(bitlocker mbedcrypto)
 
 add_library(veracrypt-native SHARED VeraCryptNative.cpp vc_cascade.cpp exfat/ExFatNative.cpp ntfs/NtfsNative.cpp
-        bitlocker/BitLockerNative.cpp zstd/ZstdNative.cpp $<TARGET_OBJECTS:apfs-jni>)
+        bitlocker/BitLockerNative.cpp zstd/ZstdNative.cpp $<TARGET_OBJECTS:apfs-jni> $<TARGET_OBJECTS:hfs-jni>)
 target_compile_definitions(veracrypt-native PRIVATE _FILE_OFFSET_BITS=64)
 if(OTG_IO_STATS)
     target_compile_definitions(veracrypt-native PRIVATE OTG_IO_STATS=1)
@@ -149,6 +168,7 @@ target_link_libraries(veracrypt-native
         exfat
         ntfs3g
         bitlocker
+        fshfs
         fsapfs
         serpent
         twofish
