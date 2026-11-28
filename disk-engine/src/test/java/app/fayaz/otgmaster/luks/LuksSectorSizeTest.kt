@@ -157,6 +157,69 @@ class LuksSectorSizeTest {
         assertArrayEquals("$type/$sectorSize: the bytes after the volume changed", before, after)
     }
 
+    /**
+     * A volume encrypted by cryptsetup itself, not by our script: `cryptsetup reencrypt
+     * --encrypt` runs in user space on an image file, so no root and no dm-crypt are needed,
+     * and the ciphertext is cryptsetup's own. The checks above take their ciphertext from
+     * luks_payload.py, which until 2026-11-28 counted the XTS tweak in whole sectors exactly
+     * as the app did; both agreed, all four passed, and a 4096-byte-sector volume written by
+     * Linux read as noise after its first sector (found when the kernel failed e2fsck on
+     * Drive 4's LUKS2-4K partitions while our verifier passed them).
+     *
+     * Read: the app must return cryptsetup's plaintext. Write: XTS is deterministic, so
+     * writing that same plaintext back through the app, in unaligned runs, must leave
+     * cryptsetup's ciphertext byte for byte. luks_payload.py is held to the same oracle,
+     * since the drive verifiers decrypt with it.
+     */
+    private fun checkAgainstCryptsetup(sectorSize: Int) {
+        assumeTrue("host toolchain or cryptsetup unavailable", ready)
+        val reduce = 4L shl 20
+        val plainBytes = Random(sectorSize * 31).nextBytes(12 shl 20)
+        val img = temp("cryptsetup-$sectorSize").also { it.writeBytes(plainBytes) }
+        val (rc, out) = run("cryptsetup", "reencrypt", "--encrypt", "--type", "luks2", "--sector-size", "$sectorSize",
+            "--reduce-device-size", "${reduce}", "--luks2-metadata-size", "16k", "--luks2-keyslots-size", "1m",
+            "--cipher", "aes-xts-plain64", "--key-size", "512", "--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "1000",
+            "--disable-locks", "--batch-mode", "--key-file", "-", img.path, input = PASSWORD)
+        assertEquals("cryptsetup reencrypt --encrypt: $out", 0, rc)
+        // cryptsetup moves the data up by half the reduction to make room for the header and
+        // drops the last half; the first plainBytes.size - reduce bytes are the volume's start.
+        val kept = (plainBytes.size - reduce).toInt()
+        val ciphertext = img.readBytes()
+
+        val script = File(repo, "scripts/luks_payload.py").path
+        val dec = temp("payload")
+        val (drc, dout) = run("python3", script, "decrypt", img.path, PASSWORD, dec.path)
+        assertEquals("luks_payload.py decrypt: $dout", 0, drc)
+        assertArrayEquals("$sectorSize: luks_payload.py disagrees with cryptsetup",
+            plainBytes.copyOf(kept), dec.readBytes().copyOf(kept))
+
+        val raw = RwDevice(img)
+        val dev = LuksUnlocker().unlock(raw, 0, raw.blockCount, PASSWORD.toByteArray())
+        val keptBlocks = kept / 512L
+        var b = 0L
+        while (b < keptBlocks) {
+            val n = minOf(1000L, keptBlocks - b).toInt()   // deliberately not sector-aligned
+            assertArrayEquals("$sectorSize: read at block $b", plainBytes.copyOfRange((b * 512).toInt(), ((b + n) * 512).toInt()),
+                dev.readBlocks(b, n))
+            b += n
+        }
+        val rnd = Random(11)
+        repeat(30) {
+            val n = 1 + rnd.nextInt(19)
+            val s = rnd.nextLong(keptBlocks - n)
+            dev.writeBlocks(s, plainBytes.copyOfRange((s * 512).toInt(), ((s + n) * 512).toInt()))
+        }
+        dev.writeBlocks(0, plainBytes.copyOf(kept))
+        dev.close(); raw.close()
+        val after = img.readBytes()
+        val firstDiff = ciphertext.indices.firstOrNull { ciphertext[it] != after[it] }
+        assertEquals("$sectorSize: the app's encryption differs from cryptsetup's at byte $firstDiff", null, firstDiff)
+    }
+
+    @Test fun luks2Sector512MatchesCryptsetup() = checkAgainstCryptsetup(512)
+    @Test fun luks2Sector2048MatchesCryptsetup() = checkAgainstCryptsetup(2048)
+    @Test fun luks2Sector4096MatchesCryptsetup() = checkAgainstCryptsetup(4096)
+
     @Test fun luks1RefusesWritesPastTheEnd() = checkBounds("luks1", 512)
     @Test fun luks2Sector4096RefusesWritesPastTheEnd() = checkBounds("luks2", 4096)
 

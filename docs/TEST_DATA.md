@@ -1335,6 +1335,19 @@ serial is the only electronic tell. Label each one physically as well.
 | 3 | `071C48F5FB0EF456` | LUKS1 exFAT/NTFS, LUKS2 FAT32/NTFS/ext4, LUKS2-4K FAT32/exFAT, plain ext2/ext3, BitLocker NTFS |
 | 4 | `071C48F5FB0EF450` | ext2/ext3 inside LUKS1, LUKS2, LUKS2-4K and VeraCrypt; BitLocker FAT32/exFAT |
 
+**LUKS2-4K partitions built before 2026-11-28 carry the wrong XTS tweak.** The build
+encrypted them with `luks_payload.py`, which counted the tweak in 4096-byte sectors,
+where dm-crypt counts it in 512-byte units (docs/LUKS_SUPPORT.md §2.2). The app made the
+same mistake, so the phones and our verifier read those partitions cleanly while the
+kernel saw noise after their first 4 KiB. Convert each one in place, keeping whatever
+runs left on it: read the drive back, run
+`python3 scripts/luks_payload.py retweak <LABEL>.img password123 -` on each LUKS2-4K
+image, check it with `verify_matrix_drive.py --only <LABEL>`, write it back with
+`write_matrix_drive.sh … --only <LABEL>`, then run `verify_volume.sh` on the partition,
+which goes through the kernel. The E2E images (`testdata/m_luks2_4k_*`) are generated
+when absent, so delete them and they are rebuilt correctly. Status: Drive 4 converted
+2026-11-28; Drives 2 and 3 not yet.
+
 Pass the device by serial rather than by `/dev/sdX`, which changes between plug-ins:
 
 ```sh
