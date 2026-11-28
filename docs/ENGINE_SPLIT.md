@@ -227,6 +227,21 @@ activity cannot move to another process while it owns that work, so:
       backup password crosses as a char array and is cleared on both sides; Show password
       still makes the String the dialog displays. Left for the direct reads below: the log
       lines the screens write themselves.
+      5c the screen's direct reads. The engine installs the hooks MainActivity installed
+      while it was alive (onMountedChanged: the service, grant revocation, disconnected
+      cards; unmountAllRequest; detachRequest; leftover grants). The drive cards act on
+      snapshots and ids, and DriveSnapshot says why Format or Encrypt is not offered.
+      Free space and the suggested label are door calls. What else the screen watches
+      (unlocking partitions, the devices' change count, the USB hint, a Format or Encrypt,
+      waiting Unmounts and Ejects, disconnected cards, a running benchmark) is one
+      `ScreenState`, re-read when the engine announces it on `screenStateUri`. These are
+      Compose states in the engine, and a process with no screen sends no apply
+      notifications, so the engine registers a global write observer that sends them.
+      A new screen's takeover, a USB attach, Scan's clearing of ejected devices and
+      dismissing a disconnected card are door calls. **Open:** the session credentials
+      that pre-fill the unlock form hold a plaintext password; in ":ui" the screen would
+      need a copy through the door, or the pre-fill would change to an "unlock with this
+      session's password" that keeps it in the engine. Asked of the owner.
    6. *The process*: `MainActivity`, its dialogs and Report issue get `android:process=":ui"`;
       the provider, the services, the receivers and the benchmark stay in the default
       process. Then the acceptance tests above.

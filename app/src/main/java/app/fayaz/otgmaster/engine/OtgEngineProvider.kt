@@ -32,6 +32,10 @@ class OtgEngineProvider : ContentProvider() {
         scope.launch {
             OtgMasterState.drivesVersion.drop(1).collect { ctx.contentResolver.notifyChange(stateUri(ctx), null) }
         }
+        // What else the main screen watches (5c): unlocking, the hint, operations, waits, disconnects.
+        scope.launch {
+            ScreenStateDoor.changes(scope).collect { ctx.contentResolver.notifyChange(screenStateUri(ctx), null) }
+        }
         // Backups (slice 5b): any change to the jobs, a run or a prompt, for the screens to read again.
         scope.launch {
             BackupDoor.changes(ctx).collect { ctx.contentResolver.notifyChange(backupsUri(ctx), null) }
@@ -102,6 +106,28 @@ class OtgEngineProvider : ContentProvider() {
             }
             M_SUGGESTED_LABEL -> out.putString(K_LABEL, OtgMasterState.getDrive(arg!!)?.let { app.fayaz.otgmaster.suggestedVolumeLabel(it) })
             M_ENSURE_SERVICE -> onMain { MountCoordinator.ensureService() }
+            M_SCREEN_STATE -> out.putString(K_STATE, ScreenStateJson.encode(onMain { ScreenStateDoor.current() }))
+            // A new screen takes over from any before it: the connections to drives not mounted
+            // are released, so it probes them again (which is what runs auto mount after a
+            // relaunch), the previous screen's work is forgotten, and a waiting Unmount or Eject
+            // is followed. The saved-credential store is opened here, as the screen did (its first
+            // use moves any from the old store).
+            M_SCREEN_TAKEOVER -> onMain {
+                MountCoordinator.releaseIdleConnections()
+                MountCoordinator.forgetScreenWork()
+                MountCoordinator.credentialStore
+                MountCoordinator.resumePendingWaits()
+            }
+            // A USB device attached, as the screen heard it: the wait for Android starts again,
+            // and a device Eject released may be taken again.
+            M_USB_ATTACHED -> onMain {
+                MountCoordinator.usbWaitSince = 0L
+                if (extras?.getBoolean(K_FROM_INTENT) == true) {
+                    MountCoordinator.forgetEjected(androidx.core.os.BundleCompat.getParcelable(extras, K_DEVICE, android.hardware.usb.UsbDevice::class.java))
+                }
+            }
+            M_CLEAR_EJECTED -> OtgMasterState.ejectedDevices.clear()
+            M_DISMISS_DISCONNECTED -> onMain { OtgMasterState.dismissDisconnected(arg!!) }
             M_RELEASE_IDLE -> onMain { MountCoordinator.releaseIdleConnections() }
             else -> if (!BackupDoor.handle(context!!, method, arg, extras, out)) throw IllegalArgumentException("unknown method $method")
         }
@@ -208,6 +234,8 @@ class OtgEngineProvider : ContentProvider() {
         fun authority(ctx: Context) = "${ctx.packageName}.engine"
         fun stateUri(ctx: Context): Uri = Uri.parse("content://${authority(ctx)}/state")
         /** Changes when events are queued for the live screen (slice 4h). */
+        /** Announced when the main screen's [ScreenState] changes (5c). */
+        fun screenStateUri(ctx: Context): Uri = Uri.parse("content://${authority(ctx)}/screen")
         /** Announced when anything Manage backups or a backup dialog shows changes (slice 5b). */
         fun backupsUri(ctx: Context): Uri = Uri.parse("content://${authority(ctx)}/backups")
         fun eventsUri(ctx: Context): Uri = Uri.parse("content://${authority(ctx)}/events")
@@ -251,6 +279,10 @@ class OtgEngineProvider : ContentProvider() {
         const val M_RECOVERY_COPY = "recoveryCopy"
         const val M_SPACE = "space"; const val M_SUGGESTED_LABEL = "suggestedLabel"
         const val M_ENSURE_SERVICE = "ensureService"; const val M_RELEASE_IDLE = "releaseIdle"
+        const val M_SCREEN_STATE = "screenState"; const val M_SCREEN_TAKEOVER = "screenTakeover"
+        const val M_USB_ATTACHED = "usbAttached"; const val M_CLEAR_EJECTED = "clearEjected"
+        const val M_DISMISS_DISCONNECTED = "dismissDisconnected"
+        const val K_FROM_INTENT = "fromIntent"
         const val K_CAPACITY = "capacity"; const val K_FREE = "free"
         const val K_TOKEN = "token"; const val K_STATE = "state"; const val K_FILES = "files"; const val K_BYTES = "bytes"
         const val K_PATH = "path"; const val K_PATHS = "paths"; const val K_TARGET = "target"
@@ -464,6 +496,21 @@ class OtgEngineClient(context: Context) {
 
     /** The label Format and Encrypt start with (the volume's own, read from the drive): off the main thread. */
     fun suggestedLabel(driveId: String): String? = call(OtgEngineProvider.M_SUGGESTED_LABEL, driveId).getString(OtgEngineProvider.K_LABEL)
+
+    /** A new screen takes over from any before it; see [OtgEngineProvider.M_SCREEN_TAKEOVER]. */
+    fun screenTakeover() { call(OtgEngineProvider.M_SCREEN_TAKEOVER) }
+
+    /** A USB device attached; [device] when an attach intent named it (Eject's release ends for it). */
+    fun usbAttached(device: android.hardware.usb.UsbDevice?, fromIntent: Boolean) {
+        call(OtgEngineProvider.M_USB_ATTACHED, null, Bundle().apply {
+            putBoolean(OtgEngineProvider.K_FROM_INTENT, fromIntent); device?.let { putParcelable(OtgEngineProvider.K_DEVICE, it) }
+        })
+    }
+
+    /** Scan by hand: the devices Eject released may be taken again. */
+    fun clearEjected() { call(OtgEngineProvider.M_CLEAR_EJECTED) }
+
+    fun dismissDisconnected(partitionKey: String) { call(OtgEngineProvider.M_DISMISS_DISCONNECTED, partitionKey) }
 
     /** Starts MountedDriveService if drives are mounted without it (Android refused it earlier). */
     fun ensureService() { call(OtgEngineProvider.M_ENSURE_SERVICE) }

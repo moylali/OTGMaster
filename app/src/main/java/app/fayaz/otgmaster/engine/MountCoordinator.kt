@@ -109,7 +109,15 @@ object MountCoordinator {
 
     /** USB connections by device key, kept open while their partitions are offered or mounted. */
     val openedDevices: MutableMap<String, RawBlockDevice> = java.util.Collections.synchronizedMap(LinkedHashMap())
-    /** In-flight unmounts per USB device, so the shared connection is closed by the last one. */
+    /**
+     * In-flight unmounts per USB device, so the shared connection is closed by the last one
+     * rather than the first. An unmount removes the drive from the mounted list synchronously
+     * and does the device work in a coroutine, so unmounting every partition at once emptied
+     * the list before any coroutine ran. The first to reach the "am I the last partition?" test
+     * then saw an empty list and closed the USB connection, and the partitions still flushing
+     * metadata behind it failed with "MAX_RECOVERY_ATTEMPTS Exceeded". That is what stopped a
+     * four-partition drive from ever surviving a remount.
+     */
     val pendingUnmounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
     /** The drives and partitions the unlock form offers. */
     val deviceCandidates = androidx.compose.runtime.mutableStateOf<List<app.fayaz.otgmaster.UsbDeviceCandidate>>(emptyList())
@@ -121,11 +129,24 @@ object MountCoordinator {
      * accessibility node in the form (UiAutomator StaleObjectException).
      */
     @Volatile var isQemuProbing = false
-    /** Partitions with an unlock started and not finished. */
+    /**
+     * Partitions with an unlock started and not finished, by unlock key, whichever path started
+     * it. Auto mount puts the candidates back on the form while it unlocks them, so the form
+     * offered Unlock & mount for a partition already being unlocked, and the second unlock
+     * waited on the device mutex and mounted it again: two filesystems over one volume.
+     */
     val unlockingPartitions = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
     class EjectInFlight(val title: String, val androidCanRead: Boolean, val notify: Boolean)
     val ejectsInFlight = HashMap<String, EjectInFlight>()
-    /** Candidates withheld from the form while an auto-mount prompt is up. */
+    /**
+     * Candidates withheld from the form while an auto-mount prompt is up. The deferral only
+     * stops the form flashing behind the biometric prompt, but it made the form depend on that
+     * prompt always resolving. When it did not (a stuck prompt flag, or the prompt dismissed by
+     * the screen locking without a callback), the candidates were dropped and the form never
+     * appeared. Scanning again did not help, because the device was already in [openedDevices]
+     * and so was filtered out of the next probe. Holding them here means every exit path, and
+     * a screen resuming, can put them back.
+     */
     val deferredCandidates = LinkedHashMap<String, app.fayaz.otgmaster.UsbDeviceCandidate>()
     val mtpInFlight: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     val reofferInFlight: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
