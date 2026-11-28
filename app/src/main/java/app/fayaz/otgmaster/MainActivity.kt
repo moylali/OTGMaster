@@ -454,19 +454,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * What the screen forgets of a USB device going away, for the stored keys [matches] accepts:
-     * the dialogs of the Eject and Unmount waits the engine is about to drop.
-     * MountCoordinator.usbGone does the rest, then re-probes.
+     * What the screen forgets of a USB device going away; MountCoordinator.usbGone does the rest
+     * for the stored keys [matches] accepts, then re-probes.
      */
     private fun onUsbDetaching(detached: UsbDevice?, matches: ((String) -> Boolean)?) {
         usbWaitSince = 0L
-        if (matches == null) return
-        ejectBusyDialog.value?.let { key ->
-            if (key in OtgMasterState.pendingEjects.value && matches(key)) ejectBusyDialog.value = null
-        }
-        unmountBusyDialog.value?.let { id ->
-            if (OtgMasterState.mountedDrives.any { it.id == id && it.sourceDeviceName?.let(matches) == true }) unmountBusyDialog.value = null
-        }
+        // The busy dialogs follow the engine's pending Ejects and Unmounts, which it drops.
     }
 
     /** This instance closed itself in onCreate, before registering anything; see there. */
@@ -621,9 +614,8 @@ class MainActivity : AppCompatActivity() {
         credentialStore = app.fayaz.otgmaster.security.CredentialStore(this)
         autoMountEnabled.value = sharedPreferences.getBoolean("auto_mount", false)
         usbAccessMode.value = app.fayaz.otgmaster.usb.UsbAccessMode.fromPref(sharedPreferences.getString(PREF_USB_ACCESS, null))
-        // An Eject that was waiting when the last instance of this activity went away.
-        OtgMasterState.pendingEjects.value.keys.forEach { watchPendingEject(it) }
-        OtgMasterState.pendingUnmounts.value.keys.forEach { watchPendingUnmount(it) }
+        // An Eject or Unmount that was waiting when the last instance of this activity went away.
+        app.fayaz.otgmaster.engine.MountCoordinator.resumePendingWaits()
         excludedDeviceKeys.value = credentialStore.loadExcludedKeys()
         readOnlyDefault.value = sharedPreferences.getBoolean(PREF_READ_ONLY_DEFAULT, false)
         backupsHidden.value = sharedPreferences.getBoolean(PREF_BACKUPS_HIDDEN, false)
@@ -1506,130 +1498,31 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Unmount waits for a transfer as Eject does, so that a copy in Files or a backup running
-     * against the partition is not cut off part way.
+     * against the partition is not cut off part way. The engine runs the wait (slice 4c); the
+     * screen shows its dialog while the Unmount is pending.
      */
     private fun unmountTapped(drive: MountedDrive) {
-        if (!drivesBusy(listOf(drive))) return unmountDrive(drive, isManual = true)
-        OtgMasterState.pendingUnmounts.value = OtgMasterState.pendingUnmounts.value +
-            (drive.id to PendingUnmount(drive.id, drive.name))
-        appendLog(getString(R.string.log_unmount_waiting, drive.name))
-        unmountBusyDialog.value = drive.id
-        watchPendingUnmount(drive.id)
+        if (engine.unmount(drive.id)) unmountBusyDialog.value = drive.id
     }
 
-    /**
-     * The activity a watcher acts through: the one on screen now, or, if Android has destroyed
-     * it and made no other, the one that started the watcher. Its drive work runs in
-     * OtgMasterState.appScope, so it still completes (review of #141, PR-3).
-     */
-    private fun actor(): MainActivity = liveActivity?.get() ?: this
-
-    private fun watchPendingUnmount(id: String) {
-        val key = "unmount:$id"
-        if (OtgMasterState.driveWatchers[key]?.isActive == true) return
-        OtgMasterState.driveWatchers[key] = OtgMasterState.appScope.launch {
-            val gate = app.fayaz.otgmaster.usb.IdleGate()
-            while (true) {
-                delay(500)
-                val pending = OtgMasterState.pendingUnmounts.value[id] ?: return@launch
-                val drive = OtgMasterState.mountedDrives.find { it.id == id }
-                val a = actor()
-                if (drive == null) {
-                    a.dropPendingUnmount(id)
-                    return@launch
-                }
-                if (gate.ready(a.drivesBusy(listOf(drive)), android.os.SystemClock.elapsedRealtime())) {
-                    OtgMasterState.driveWatchers.remove(key)
-                    a.dropPendingUnmount(id)
-                    // "Unmounted" means safe to unplug, so it waits for the teardown, as
-                    // Eject's message does (finishEject). Saying it here, when unmountDrive
-                    // returns, came before the filesystem was flushed and closed.
-                    a.unmountDrive(drive, isManual = true) {
-                        val now = actor()
-                        now.toastState.value = Pair(now.getString(R.string.unmount_done), true)
-                        if (pending.notify || !now.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
-                            MountedDriveService.driveEjected(now.applicationContext, pending.title,
-                                now.getString(R.string.unmount_done), R.string.notification_unmounted_title)
-                        }
-                    }
-                    return@launch
-                }
-            }
-        }
-    }
-
-    private fun dropPendingUnmount(id: String) {
-        OtgMasterState.pendingUnmounts.value = OtgMasterState.pendingUnmounts.value - id
-        OtgMasterState.driveWatchers.remove("unmount:$id")?.cancel()
-        if (unmountBusyDialog.value == id) unmountBusyDialog.value = null
-    }
-
-    private fun cancelUnmount(id: String) {
-        val pending = OtgMasterState.pendingUnmounts.value[id] ?: return
-        dropPendingUnmount(id)
-        appendLog(getString(R.string.log_unmount_cancelled, pending.title))
-    }
+    private fun cancelUnmount(id: String) = engine.cancelUnmount(id)
 
     /** Dismiss on the dialog: keeps waiting, and a notification will say when it has unmounted. */
     private fun dismissUnmountDialog(id: String) {
-        OtgMasterState.pendingUnmounts.value[id]?.let {
-            OtgMasterState.pendingUnmounts.value = OtgMasterState.pendingUnmounts.value + (id to it.copy(notify = true))
-        }
+        engine.keepWaitingUnmount(id)
         unmountBusyDialog.value = null
     }
 
     private fun startEject(key: String) {
-        if (!deviceBusy(key)) return ejectNow(key, notify = false)
-        val title = ejectTargets(key).firstNotNullOfOrNull { it.sourceDeviceDisplayName } ?: key
-        OtgMasterState.pendingEjects.value = OtgMasterState.pendingEjects.value +
-            (key to PendingEject(key, title))
-        appendLog(getString(R.string.log_eject_waiting, title))
-        ejectBusyDialog.value = key
-        watchPendingEject(key)
+        if (engine.eject(key)) ejectBusyDialog.value = key
     }
 
-    /** Ejects [key] at the first moment nothing needs it; new transfers just move that moment. */
-    private fun watchPendingEject(key: String) {
-        val wkey = "eject:$key"
-        if (OtgMasterState.driveWatchers[wkey]?.isActive == true) return
-        OtgMasterState.driveWatchers[wkey] = OtgMasterState.appScope.launch {
-            val gate = app.fayaz.otgmaster.usb.IdleGate()
-            while (true) {
-                delay(500)
-                val pending = OtgMasterState.pendingEjects.value[key] ?: return@launch
-                val a = actor()
-                if (gate.ready(a.deviceBusy(key), android.os.SystemClock.elapsedRealtime())) {
-                    a.ejectNow(key, pending.notify)
-                    return@launch
-                }
-            }
-        }
-    }
-
-    private fun dropPendingEject(key: String) {
-        OtgMasterState.pendingEjects.value = OtgMasterState.pendingEjects.value - key
-        OtgMasterState.driveWatchers.remove("eject:$key")?.cancel()
-        if (ejectBusyDialog.value == key) ejectBusyDialog.value = null
-    }
-
-    private fun cancelEject(key: String) {
-        val pending = OtgMasterState.pendingEjects.value[key] ?: return
-        dropPendingEject(key)
-        appendLog(getString(R.string.log_eject_cancelled, pending.title))
-    }
+    private fun cancelEject(key: String) = engine.cancelEject(key)
 
     /** Dismiss on the dialog: keeps waiting, and a notification will say when it has ejected. */
     private fun dismissEjectDialog(key: String) {
-        OtgMasterState.pendingEjects.value[key]?.let {
-            OtgMasterState.pendingEjects.value = OtgMasterState.pendingEjects.value + (key to it.copy(notify = true))
-        }
+        engine.keepWaitingEject(key)
         ejectBusyDialog.value = null
-    }
-
-    /** Ejects [key] now: see MountCoordinator.ejectNow. Its busy dialog, if up, goes. */
-    private fun ejectNow(key: String, notify: Boolean) {
-        if (ejectBusyDialog.value == key) ejectBusyDialog.value = null
-        app.fayaz.otgmaster.engine.MountCoordinator.ejectNow(key, notify)
     }
 
     /** The dialogs of Eject and of Scan under Wait for Android. */
@@ -1656,7 +1549,8 @@ class MainActivity : AppCompatActivity() {
                 },
             )
         }
-        ejectBusyDialog.value?.let { key ->
+        // Shown while the engine still waits; an Eject that ran or was dropped takes it away.
+        ejectBusyDialog.value?.takeIf { it in OtgMasterState.pendingEjects.value }?.let { key ->
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { dismissEjectDialog(key) },
                 title = { Text(stringResource(R.string.eject_busy_title)) },
@@ -1675,7 +1569,7 @@ class MainActivity : AppCompatActivity() {
                 },
             )
         }
-        unmountBusyDialog.value?.let { id ->
+        unmountBusyDialog.value?.takeIf { it in OtgMasterState.pendingUnmounts.value }?.let { id ->
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { dismissUnmountDialog(id) },
                 title = { Text(stringResource(R.string.eject_busy_title)) },

@@ -41,9 +41,27 @@ class OtgEngineProvider : ContentProvider() {
                 SnapshotJson.drives(OtgMasterState.mountedDrives.toList().map { DriveSnapshot.of(it) }))
             M_DEVICES -> out.putString(K_DEVICES,
                 SnapshotJson.devices(MountCoordinator.deviceCandidates.value.map { DeviceSnapshot.of(it) }))
+            // Commands (slice 4c). The engine's state is the main thread's.
+            M_UNMOUNT -> out.putBoolean(K_WAITING, onMain { MountCoordinator.requestUnmount(arg!!) })
+            M_CANCEL_UNMOUNT -> onMain { MountCoordinator.cancelUnmount(arg!!) }
+            M_KEEP_WAITING_UNMOUNT -> onMain { MountCoordinator.keepWaitingUnmount(arg!!) }
+            M_EJECT -> out.putBoolean(K_WAITING, onMain { MountCoordinator.requestEject(arg!!) })
+            M_CANCEL_EJECT -> onMain { MountCoordinator.cancelEject(arg!!) }
+            M_KEEP_WAITING_EJECT -> onMain { MountCoordinator.keepWaitingEject(arg!!) }
             else -> throw IllegalArgumentException("unknown method $method")
         }
         return out
+    }
+
+    /** Runs [block] on the main thread and returns its result: directly when called there. */
+    private fun <T> onMain(block: () -> T): T {
+        val main = android.os.Looper.getMainLooper()
+        if (android.os.Looper.myLooper() == main) return block()
+        val result = java.util.concurrent.atomic.AtomicReference<Result<T>>()
+        val done = java.util.concurrent.CountDownLatch(1)
+        android.os.Handler(main).post { result.set(runCatching(block)); done.countDown() }
+        done.await()
+        return result.get().getOrThrow()
     }
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
@@ -60,6 +78,14 @@ class OtgEngineProvider : ContentProvider() {
         const val K_DRIVES = "drives"
         const val M_DEVICES = "devices"
         const val K_DEVICES = "devices"
+        const val M_UNMOUNT = "unmount"
+        const val M_CANCEL_UNMOUNT = "cancelUnmount"
+        const val M_KEEP_WAITING_UNMOUNT = "keepWaitingUnmount"
+        const val M_EJECT = "eject"
+        const val M_CANCEL_EJECT = "cancelEject"
+        const val M_KEEP_WAITING_EJECT = "keepWaitingEject"
+        /** True when an Unmount or Eject waits for a transfer instead of running now. */
+        const val K_WAITING = "waiting"
     }
 }
 
@@ -78,6 +104,16 @@ class OtgEngineClient(context: Context) {
     /** The mounted drives, in mount order. */
     fun drives(): List<DriveSnapshot> =
         call(OtgEngineProvider.M_DRIVES).getString(OtgEngineProvider.K_DRIVES)?.let(SnapshotJson::drives).orEmpty()
+
+    /** Unmount of drive [id]; true when it waits for a transfer, and the screen shows its dialog. */
+    fun unmount(id: String): Boolean = call(OtgEngineProvider.M_UNMOUNT, id).getBoolean(OtgEngineProvider.K_WAITING)
+    fun cancelUnmount(id: String) { call(OtgEngineProvider.M_CANCEL_UNMOUNT, id) }
+    fun keepWaitingUnmount(id: String) { call(OtgEngineProvider.M_KEEP_WAITING_UNMOUNT, id) }
+
+    /** Eject of USB device [key]; true when it waits for a transfer. */
+    fun eject(key: String): Boolean = call(OtgEngineProvider.M_EJECT, key).getBoolean(OtgEngineProvider.K_WAITING)
+    fun cancelEject(key: String) { call(OtgEngineProvider.M_CANCEL_EJECT, key) }
+    fun keepWaitingEject(key: String) { call(OtgEngineProvider.M_KEEP_WAITING_EJECT, key) }
 
     /** The drives the unlock form offers, with the partitions each can unlock. */
     fun devices(): List<DeviceSnapshot> =
