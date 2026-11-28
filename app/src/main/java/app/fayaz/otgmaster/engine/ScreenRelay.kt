@@ -33,6 +33,19 @@ object ScreenRelay : MountCoordinator.Screen {
             this.resumed = resumed
         }
         MountCoordinator.screen = this
+        app.fayaz.otgmaster.OtgMasterState.logSink = logSink
+    }
+
+    /**
+     * Every log line while a screen is attached, the screen's own included (they come through
+     * the door's `log`): into the report's history, then to the screen's log pane as an event.
+     * One queue for both keeps them in the order they were logged, from whichever thread; before,
+     * a line from an IO thread could land after one the screen wrote later ("Unlocked" after
+     * "Mounted", OnePlus 7, 6d6995e).
+     */
+    private val logSink: (String) -> Unit = { line ->
+        app.fayaz.otgmaster.OtgMasterState.recordLog(line)
+        post(ScreenEvent.Log(line))
     }
 
     /** The screen named [token] went away; a newer one stays attached. Main thread. */
@@ -44,6 +57,7 @@ object ScreenRelay : MountCoordinator.Screen {
             resumed = false
         }
         if (MountCoordinator.screen === this) MountCoordinator.screen = null
+        if (app.fayaz.otgmaster.OtgMasterState.logSink === logSink) app.fayaz.otgmaster.OtgMasterState.logSink = null
     }
 
     fun setResumed(token: String, resumed: Boolean) {
@@ -87,6 +101,8 @@ sealed class ScreenEvent {
     data class HiddenProtection(val volumeName: String) : ScreenEvent()
     data class DrivesMounted(val ids: List<String>, val names: List<String>) : ScreenEvent()
     data class AutoMount(val devices: List<DeviceSnapshot>) : ScreenEvent()
+    /** A line for the screen's log pane; the engine has already recorded it for Report issue. */
+    data class Log(val line: String) : ScreenEvent()
 
     companion object {
         private fun strings(a: JSONArray) = (0 until a.length()).map { a.getString(it) }
@@ -101,6 +117,7 @@ sealed class ScreenEvent {
                 is HiddenProtection -> JSONObject().put("t", "hidden").put("name", e.volumeName)
                 is DrivesMounted -> JSONObject().put("t", "mounted").put("ids", JSONArray(e.ids)).put("names", JSONArray(e.names))
                 is AutoMount -> JSONObject().put("t", "autoMount").put("devices", JSONArray(e.devices.map(SnapshotJson::device)))
+                is Log -> JSONObject().put("t", "log").put("line", e.line)
             }
         }).toString()
 
@@ -117,6 +134,7 @@ sealed class ScreenEvent {
                     "hidden" -> HiddenProtection(o.getString("name"))
                     "mounted" -> DrivesMounted(strings(o.getJSONArray("ids")), strings(o.getJSONArray("names")))
                     "autoMount" -> o.getJSONArray("devices").let { d -> AutoMount((0 until d.length()).map { SnapshotJson.device(d.getJSONObject(it)) }) }
+                    "log" -> Log(o.getString("line"))
                     else -> throw IllegalArgumentException("unknown screen event $t")
                 }
             }

@@ -506,18 +506,9 @@ class MainActivity : AppCompatActivity() {
 
         usbDeviceProvider = app.fayaz.otgmaster.engine.MountCoordinator.usb
 
-        // Let components without an activity reference write to the log pane. From another
-        // thread a line goes through Dispatchers.Main, not runOnUiThread: MountCoordinator logs
-        // from an IO thread and the screen then writes its own lines in withContext(Main), and
-        // Dispatchers.Main posts asynchronous messages, which pass a plain runOnUiThread post
-        // while a frame is pending. "Unlocked" then appeared after "Mounted" (OnePlus 7, 6d6995e).
-        installedLogSink = { line ->
-            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) appendLog(line)
-            else OtgMasterState.appScope.launch(Dispatchers.Main) { appendLog(line) }
-        }
-        OtgMasterState.logSink = installedLogSink
         // What the engine tells this screen while it is the live one arrives as events through
-        // the door (slice 4h); the observer is registered before the screen attaches.
+        // the door (slice 4h), its log lines among them, this screen's own included (see
+        // ScreenRelay.logSink). The observer is registered before the screen attaches.
         contentResolver.registerContentObserver(
             app.fayaz.otgmaster.engine.OtgEngineProvider.eventsUri(this), false, screenEventsObserver)
         engine.attachScreen(screenToken, resumed = false)
@@ -823,7 +814,6 @@ class MainActivity : AppCompatActivity() {
     private var installedMountRequest: OtgMasterState.MountRequest? = null
     private var installedUnmountAll: (() -> Unit)? = null
     private var installedDetachRequest: ((String) -> Unit)? = null
-    private var installedLogSink: ((String) -> Unit)? = null
     /** This instance's name to the engine, so a successor's events are not taken by it. */
     private val screenToken = java.util.UUID.randomUUID().toString()
     private var screenAttached = false
@@ -844,6 +834,7 @@ class MainActivity : AppCompatActivity() {
             is app.fayaz.otgmaster.engine.ScreenEvent.HiddenProtection -> onHiddenProtectionTriggered(e.volumeName)
             is app.fayaz.otgmaster.engine.ScreenEvent.DrivesMounted -> onDrivesMounted(e.ids, e.names)
             is app.fayaz.otgmaster.engine.ScreenEvent.AutoMount -> queueAutoMountPrompt(e.devices)
+            is app.fayaz.otgmaster.engine.ScreenEvent.Log -> OtgMasterState.appendFolded(logsState, e.line, OtgMasterState.MAX_LOG_LINES)
         }
     }
 
@@ -861,7 +852,6 @@ class MainActivity : AppCompatActivity() {
         // would take the connections it just opened out from under its form.
         val successor = liveActivity?.get()?.takeIf { it !== this }
         if (liveActivity?.get() === this) liveActivity = null
-        if (OtgMasterState.logSink === installedLogSink) OtgMasterState.logSink = null
         if (screenAttached) {
             contentResolver.unregisterContentObserver(screenEventsObserver)
             engine.detachScreen(screenToken)
@@ -870,7 +860,6 @@ class MainActivity : AppCompatActivity() {
         if (OtgMasterState.mountRequest === installedMountRequest) OtgMasterState.mountRequest = null
         if (OtgMasterState.unmountAllRequest === installedUnmountAll) OtgMasterState.unmountAllRequest = null
         if (OtgMasterState.detachRequest === installedDetachRequest) OtgMasterState.detachRequest = null
-        installedLogSink = null
         installedMountRequest = null
         installedUnmountAll = null
         installedDetachRequest = null
@@ -1658,7 +1647,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun clearLogs() {
         logsState.clear()
-        OtgMasterState.clearLogHistory()
+        engine.clearLog()
     }
 
     private fun copyText(text: String, label: String) {
@@ -1668,11 +1657,11 @@ class MainActivity : AppCompatActivity() {
         appendLog(getString(R.string.log_copied_to_clipboard, label))
     }
 
-    private fun appendLog(line: String) {
-        OtgMasterState.appendFolded(logsState, line, OtgMasterState.MAX_LOG_LINES)
-        // Mirrored into process-wide state so FeedbackActivity can show the same lines.
-        OtgMasterState.recordLog(line)
-    }
+    /**
+     * A line for the log. It goes to the engine, which records it for Report issue and sends it
+     * back as an event for the pane, in order with the engine's own lines (slice 4h).
+     */
+    private fun appendLog(line: String) = engine.log(line)
 
     private fun handleShareIntent(intent: Intent) {
         val uris: List<Uri> = when (intent.action) {

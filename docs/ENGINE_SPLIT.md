@@ -199,8 +199,10 @@ activity cannot move to another process while it owns that work, so:
       attaches with a token of its own (`attachScreen`, `detachScreen`), so an old
       instance's detach leaves its successor attached, and reports whether it is in front
       (`screenResumed`). The detach callback is gone: all it reset was the engine's own
-      wait clock. Left before slice 6: the benchmark's mount request, the log lines (the
-      screen's log pane is fed by `OtgMasterState.logSink`), and every read of
+      wait clock. The log pane is fed the same way: every line, the screen's own sent
+      through the door (`log`), is recorded by the engine and comes back as an event, so
+      lines keep the order they were logged in. Left before slice 6: the benchmark's mount
+      request, and every read of
       `OtgMasterState`, the engine's lists or the preferences the engine writes
       (SharedPreferences do not stay in step across processes).
    5. *Backups and recovery* through the door: the backup dialogs, Manage backups and the
