@@ -348,7 +348,7 @@ class MainActivity : AppCompatActivity() {
             runCatching {
                 startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                     .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName))
-            }.onFailure { OtgMasterState.logFailure("notifications", "Could not open the notification settings", it) }
+            }.onFailure { engine.logFailure("notifications", "Could not open the notification settings", it) }
         } else {
             appendLog(getString(R.string.log_notifications_off))
             showNotificationsToast()
@@ -401,8 +401,6 @@ class MainActivity : AppCompatActivity() {
         
         // Hourly: start due backups whose drives are mounted, remind about overdue ones.
         backups.ensurePeriodic()
-        // Once per process, not per onCreate: libaums keeps every registration (see DiskMounter).
-        app.fayaz.otgmaster.disk.DiskMounter.ensureRegistered()
 
         // The engine keeps MountedDriveService, the provider's grants and the disconnected cards in
         // step with the mounted list (5c); a screen coming up asks it to start the service if
@@ -885,7 +883,7 @@ class MainActivity : AppCompatActivity() {
 
     // ── USB access and Eject ──────────────────────────────────────────────────
 
-    private fun androidHoldsUsb(): Boolean = app.fayaz.otgmaster.engine.MountCoordinator.androidHoldsUsb()
+    private fun androidHoldsUsb(): Boolean = engine.androidHoldsUsb()
 
     /** Scan USB devices: takes attached drives whatever the setting says, after a warning if Android has one. */
     private fun scanTapped(confirmed: Boolean = false) {
@@ -1391,7 +1389,7 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) {
                 errorMsg = e.message
-                OtgMasterState.logFailure("share", "Copying shared files to the drive failed", e)
+                engine.logFailure("share", "Copying shared files to the drive failed", e)
             }
             withContext(Dispatchers.Main) {
                 toastState.value = if (errorMsg != null) {

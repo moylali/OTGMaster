@@ -56,12 +56,12 @@ fun MountBackupButton(onProblem: (String) -> Unit, modifier: Modifier = Modifier
     val browse = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            .onFailure { OtgMasterState.logFailure("backup-grant", "Could not keep access to the chosen folder", it) }
+            .onFailure { app.fayaz.otgmaster.engine.OtgEngineClient(context).logFailure("backup-grant", "Could not keep access to the chosen folder", it) }
         opening = true
         scope.launch {
             val found = withContext(Dispatchers.IO) { backups.holdsBackup(uri) }
             if (!found) {
-                OtgMasterState.log("No backup found at ${VolumeInfo.displayPath(context, uri)}")
+                app.fayaz.otgmaster.engine.OtgEngineClient(context).log("No backup found at ${VolumeInfo.displayPath(context, uri)}")
                 onProblem(context.getString(R.string.backups_browse_none))
                 opening = false
                 return@launch

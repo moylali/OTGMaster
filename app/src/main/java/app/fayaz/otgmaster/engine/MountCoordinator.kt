@@ -47,6 +47,8 @@ object MountCoordinator {
             OtgMasterState.unmountAllRequest = unmountAllRequest
             OtgMasterState.detachRequest = detachRequest
             OtgMasterState.onMountedChanged = ::mountedChanged
+            // Once per process: libaums keeps every registration (see DiskMounter). A screen did it in its onCreate.
+            app.fayaz.otgmaster.disk.DiskMounter.ensureRegistered()
             // Read grants a previous process extended and could not revoke (it crashed or was killed).
             if (OtgMasterState.mountedDrives.isEmpty()) {
                 app.fayaz.otgmaster.provider.VeraCryptDocumentProvider.revokeLeftoverGrants(appContext)
