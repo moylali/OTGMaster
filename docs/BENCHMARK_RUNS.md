@@ -33,6 +33,33 @@ to a row here.
 
 ---
 
+## 2026-11-28: unlock, saved passwords, Unmount and Eject through the engine's door, OnePlus 7, Drive 4
+
+`arch/otg-2b-3d` (slices 3d to 4e) at **minified** `66ba5cb`. Its code is the same as at
+`9082e2e`, and only docs differ from there. The installed APK's SHA-256 matched the build
+(`9a580a4e…`). OnePlus 7 (GM1901, LineageOS 23.2, Android 16) over Tailscale. Drive 4 (`…EF450`)
+was plugged in from before, so nothing was unplugged. Files were read through the provider by
+saf-probe, from its saved grant on Partition 1's root (`75ae54f70f`).
+
+| Step | Result |
+|---|---|
+| Partition 1 (LUKS1, ext2) unlocked from the form, Auto mount off (slice 4d: `unlock` through the door) | mounted, read-only |
+| `BENCH/edge/size_1048577.bin` read through the provider | `cd49c63e…`, matches `D4L1EXT2.manifest` |
+| Unmount, nothing open (slice 4c) | unmounted at once |
+| Auto mount on; Partition 1 unlocked again (slice 4e: the engine saves) | mounted; "Auto mount credentials saved" |
+| saf-probe holds that file open for 40 s, then Unmount | "Data transfer in progress"; dismissed; the log says the Unmount waits. The held file kept reading (a late 1-byte read, then closed) |
+| The hold ends at 02:46:19 | "unmounted securely" at 02:46:27 |
+| The form with a password saved (slice 4e: `hasSaved` through the door) | no password field; Unlock & mount asks for the pattern or a fingerprint. Cancelled with Back (I cannot answer it); the form stays as it was |
+| Auto mount off; the form | the password field is back |
+| Partition 1 unlocked, then Eject (slice 4c: `eject` through the door) | "Ejected PNY USB 3.2.1 FD and released it"; no drives, the service stopped |
+
+**Not checked on hardware:** a quick unlock or an auto mount that completes. Both need the
+phone's pattern or fingerprint. The E2E covers them under a PIN (`credentials_device_lock`,
+`hidden_no_auto_mount`).
+
+**Written to the drive:** nothing. Partition 1 mounts read-only (ext2). D4 stays on the phone, so
+the host check is still owed with the next read-back.
+
 ## Commit hashes after the merge of #216
 
 #216 (slices 3a to 3c of the engine split, and the drive card fix) was rebase-merged, so `main`
