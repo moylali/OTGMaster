@@ -33,6 +33,24 @@ to a row here.
 
 ---
 
+## 2026-11-28: the mount request answered by the engine with no screen, OnePlus 7, Drive 4
+
+`arch/otg-2b-4f` (slices 4f to 4i), **debug** builds, since the mount request's receiver
+(`E2E_MOUNT`) is debug-only. OnePlus 7 (GM1901, LineageOS 23.2, Android 16) over Tailscale.
+Drive 4 (`…EF450`) was plugged in from before, and nothing was unplugged. No benchmark ran,
+so there are no unlock times to compare.
+
+| Step | Build | Result |
+|---|---|---|
+| App process not running; `E2E_MOUNT` with Drive 4's password, hidden headers off | `1774c7e` (SHA-256 `50334832…`, matched) | the broadcast started the process; the engine opened the drive, probed 10 candidates and started 10 unlocks, with no activity |
+| Same, then the app opened while those unlocks waited | `1774c7e` | **all 10 failed: "USB block device is closed"**. The new screen's onCreate released every connection not used by a mounted drive, including the one the unlocks were waiting to use. Fixed in `9578be8` |
+| Repeated: cold request, the app opened 20 s later | `9578be8` (SHA-256 `5f4d2151…`, matched) | the unlocks went on; 7 drives mounted (Partitions 1, 3 and 4 among them, read-only) |
+| `BENCH/edge/size_1048577.bin` read through the provider by saf-probe (grant on `75ae54f70f`) | `9578be8` | `cd49c63e…`, matches `D4L1EXT2.manifest` |
+| `E2E_UNMOUNT_ALL` | `9578be8` | no drives; the service stopped |
+
+**Written to the drive:** nothing (every partition mounted read-only). The host check is still
+owed with the next read-back.
+
 ## 2026-11-28: unlock, saved passwords, Unmount and Eject through the engine's door, OnePlus 7, Drive 4
 
 `arch/otg-2b-3d` (slices 3d to 4e) at **minified** `66ba5cb`. Its code is the same as at
