@@ -3,6 +3,8 @@ package app.fayaz.otgmaster.engine
 import android.content.Context
 import android.net.Uri
 import app.fayaz.otgmaster.MountedDrive
+import app.fayaz.otgmaster.MountedDriveService
+import app.fayaz.otgmaster.driveTitle
 import app.fayaz.otgmaster.OtgMasterState
 import app.fayaz.otgmaster.R
 import app.fayaz.otgmaster.block.RawBlockDevice
@@ -40,8 +42,62 @@ object MountCoordinator {
         if (inMainProcess()) {
             followOperations()
             OtgMasterState.mountRequest = mountRequest
+            // The hooks MainActivity used to install while it was alive (5c): the engine answers
+            // them with or without a screen, and the screen moves to ":ui" in slice 6.
+            OtgMasterState.unmountAllRequest = unmountAllRequest
+            OtgMasterState.detachRequest = detachRequest
+            OtgMasterState.onMountedChanged = ::mountedChanged
+            // Read grants a previous process extended and could not revoke (it crashed or was killed).
+            if (OtgMasterState.mountedDrives.isEmpty()) {
+                app.fayaz.otgmaster.provider.VeraCryptDocumentProvider.revokeLeftoverGrants(appContext)
+            }
         }
     }
+
+    private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+
+    /**
+     * After every change to the mounted list: MountedDriveService keeps the process unfrozen
+     * while anything is mounted, the grants the provider extended for a drive that went are
+     * revoked, and a partition mounting again closes its disconnected card (its history stays).
+     */
+    private fun mountedChanged(drives: List<MountedDrive>) {
+        MountedDriveService.update(appContext, drives.map(::driveTitle))
+        app.fayaz.otgmaster.provider.VeraCryptDocumentProvider.revokeExtendedGrants(appContext, drives.map { it.id }.toSet())
+        OtgMasterState.clearDisconnectedFor(drives)
+    }
+
+    /**
+     * Drives mounted without the service, because Android refused to start it (an OEM's rules,
+     * or a race with the lock screen): asked again when a screen is up, which is when Android allows it.
+     */
+    fun ensureService() {
+        val drives = OtgMasterState.mountedDrives.toList()
+        if (drives.isNotEmpty() && !MountedDriveService.isRunning) MountedDriveService.update(appContext, drives.map(::driveTitle))
+    }
+
+    /**
+     * Unmounts every drive (the benchmark and the E2E suite). Timed because an unmount on a
+     * Huawei P20 Lite took over 90 s to be observed by the benchmark, with no app log at all
+     * in that window and everything firing at once the moment the wait expired. removeDrive is
+     * synchronous, so the mount list should empty the instant this body runs, which means the
+     * body was not running. These timestamps say whether the delay is before the post is
+     * serviced (main thread busy) or inside the unmount itself.
+     */
+    private val unmountAllRequest: () -> Unit = {
+        val posted = System.currentTimeMillis()
+        android.util.Log.i("OTGMaster", "unmountAll: posted to main thread")
+        mainHandler.post {
+            val entered = System.currentTimeMillis()
+            android.util.Log.i("OTGMaster", "unmountAll: main thread entered after ${entered - posted}ms")
+            OtgMasterState.mountedDrives.toList().forEach { unmount(it) }
+            android.util.Log.i("OTGMaster", "unmountAll: done in ${System.currentTimeMillis() - entered}ms, " +
+                "${OtgMasterState.mountedDrives.size} drive(s) still listed")
+        }
+    }
+
+    /** A USB device going away as Android's detach broadcast would say it; see [OtgMasterState.detachRequest]. */
+    private val detachRequest: (String) -> Unit = { deviceKey -> mainHandler.post { usbGone(null) { it == deviceKey } } }
 
     private fun log(line: String) = OtgMasterState.log(line)
 

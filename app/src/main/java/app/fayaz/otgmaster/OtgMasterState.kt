@@ -354,7 +354,7 @@ object OtgMasterState {
     @Volatile
     var unmountTeardownGate: java.util.concurrent.CountDownLatch? = null
 
-    /** Unmounts every drive. Installed by MainActivity while it is alive. */
+    /** Unmounts every drive. Installed by the engine (MountCoordinator.init) in the main process. */
     @Volatile
     var unmountAllRequest: (() -> Unit)? = null
 
@@ -362,7 +362,7 @@ object OtgMasterState {
      * Handles the USB device with this key going away, as Android's detach broadcast
      * would. For the E2E suite: the emulator's drive is read through /dev/block/sda, not
      * as a UsbDevice, so when QEMU removes it Android sends no broadcast at all.
-     * Installed by MainActivity while it is alive.
+     * Installed by the engine (MountCoordinator.init) in the main process.
      */
     @Volatile
     var detachRequest: ((deviceKey: String) -> Unit)? = null
@@ -386,8 +386,8 @@ object OtgMasterState {
     }
     
     /**
-     * Told the mounted list after every change, in mount order. MainActivity sets it to
-     * keep MountedDriveService in step; nothing else changes the list.
+     * Told the mounted list after every change, in mount order. The engine sets it
+     * (MountCoordinator.init) to keep MountedDriveService in step; nothing else changes the list.
      */
     @Volatile
     var onMountedChanged: ((List<MountedDrive>) -> Unit)? = null
