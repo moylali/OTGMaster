@@ -208,8 +208,6 @@ class MainActivity : AppCompatActivity() {
          * [app.fayaz.otgmaster.usb.UsbPlugInReceiver] posts its notification when neither.
          */
         fun handledSince(pluggedAt: Long): Boolean = started || attachLaunchAt >= pluggedAt - 5_000
-        private const val PREF_MANUALLY_UNMOUNTED = "manually_unmounted_devices"
-        private const val PREF_LAST_BOOT_TIME = "last_boot_time_ms"
         private const val PREF_READ_ONLY_DEFAULT = "read_only_default"
         private const val PREF_BACKUPS_HIDDEN = "backups_hidden"
         /** Whether the hint pointing at the Drives icon has been shown; it is shown once. */
@@ -233,10 +231,8 @@ class MainActivity : AppCompatActivity() {
     private val hiddenProtectionActive = mutableStateOf(false)
     /** The volume whose hidden area a write just tried to reach, while its warning is up. */
     private val hiddenProtectionTriggered = mutableStateOf<String?>(null)
-    private val autoMountAttempted = mutableSetOf<String>()
-    // Devices the user has explicitly unmounted while still connected. Auto-mount is
-    // suppressed for these until the device is physically detached and re-attached.
-    private val manuallyUnmountedDevices = mutableSetOf<String>()
+    // Auto mount's state lives in the engine (2b step 2, slice 3d).
+    private val manuallyUnmountedDevices get() = app.fayaz.otgmaster.engine.MountCoordinator.manuallyUnmountedDevices
     private var isAutoMountPromptShowing = false
 
     // ── USB access and Eject ──────────────────────────────────────────────────
@@ -267,7 +263,7 @@ class MainActivity : AppCompatActivity() {
      * onResume, can put them back.
      */
     private val deferredCandidates get() = app.fayaz.otgmaster.engine.MountCoordinator.deferredCandidates
-    private val sessionPlaintextCreds = androidx.compose.runtime.snapshots.SnapshotStateMap<String, app.fayaz.otgmaster.security.CredentialStore.Credentials>()
+    private val sessionPlaintextCreds get() = app.fayaz.otgmaster.engine.MountCoordinator.sessionPlaintextCreds
     private val excludedDeviceKeys = mutableStateOf<Set<String>>(emptySet())
     /** Settings → Read-only mode: the default for any partition with no choice of its own. */
     private val readOnlyDefault = mutableStateOf(false)
@@ -460,17 +456,12 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * What the screen forgets of a USB device going away, for the stored keys [matches] accepts:
-     * suppression flags and session credentials, and the dialogs of the Eject and Unmount waits
-     * the engine is about to drop. MountCoordinator.usbGone does the rest, then re-probes.
+     * the dialogs of the Eject and Unmount waits the engine is about to drop.
+     * MountCoordinator.usbGone does the rest, then re-probes.
      */
     private fun onUsbDetaching(detached: UsbDevice?, matches: ((String) -> Boolean)?) {
         usbWaitSince = 0L
         if (matches == null) return
-        // Clear suppression flags so the next plug-in triggers auto-mount again.
-        manuallyUnmountedDevices.removeAll { matches(it) }
-        autoMountAttempted.removeAll { matches(it) }
-        sessionPlaintextCreds.keys.filter { matches(it) }.forEach { sessionPlaintextCreds.remove(it) }
-        saveManuallyUnmountedDevices()
         ejectBusyDialog.value?.let { key ->
             if (key in OtgMasterState.pendingEjects.value && matches(key)) ejectBusyDialog.value = null
         }
@@ -644,7 +635,6 @@ class MainActivity : AppCompatActivity() {
         readOnlyChoices.value = sharedPreferences.getStringSet(PREF_READ_ONLY_CHOICES, emptySet()).orEmpty()
             .mapNotNull { e -> e.substringBeforeLast('|', "").takeIf { it.isNotEmpty() }?.let { it to e.endsWith("|1") } }
             .toMap()
-        loadManuallyUnmountedDevices(getSystemService(Context.USB_SERVICE) as UsbManager)
         app.fayaz.otgmaster.backup.BackupPrompts.handleIntent(this, intent)
         handleOpenMounted(intent)
 
@@ -1462,37 +1452,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun loadManuallyUnmountedDevices(usbMgr: UsbManager) {
-        // Detect reboot: boot epoch = wall clock minus uptime. If it differs from the saved
-        // value by more than 60 s, the device was rebooted — clear the suppression set so
-        // auto-mount fires again on first open after boot.
-        val bootEpoch = System.currentTimeMillis() - android.os.SystemClock.elapsedRealtime()
-        val savedBootEpoch = sharedPreferences.getLong(PREF_LAST_BOOT_TIME, 0L)
-        val rebooted = Math.abs(bootEpoch - savedBootEpoch) > 60_000L
-        if (rebooted) {
-            sharedPreferences.edit()
-                .putStringSet(PREF_MANUALLY_UNMOUNTED, emptySet())
-                .putLong(PREF_LAST_BOOT_TIME, bootEpoch)
-                .apply()
-            return
-        }
-
-        val persisted = sharedPreferences.getStringSet(PREF_MANUALLY_UNMOUNTED, emptySet()) ?: emptySet()
-        // Drop keys whose device is no longer physically attached — it was unplugged while
-        // the app was dead, so the next plug-in should be treated as a fresh connection.
-        val currentKeys = usbMgr.deviceList.values.map {
-            UsbDeviceDescriber.stableKey(it, usbMgr.hasPermission(it))
-        }.toSet()
-        val stillConnected = persisted.filter { it in currentKeys }.toSet()
-        manuallyUnmountedDevices.clear()
-        manuallyUnmountedDevices.addAll(stillConnected)
-        if (stillConnected != persisted) saveManuallyUnmountedDevices()
-    }
-
-    private fun saveManuallyUnmountedDevices() {
-        sharedPreferences.edit().putStringSet(PREF_MANUALLY_UNMOUNTED, manuallyUnmountedDevices.toSet()).apply()
-    }
-
     /**
      * [onTornDown] runs on the main thread once the filesystem is unmounted and the decrypted
      * device closed, and not at all if that fails: anything that tells the user the drive is
@@ -1504,10 +1463,7 @@ class MainActivity : AppCompatActivity() {
         onTornDown: (() -> Unit)? = null,
     ) {
         if (isManual) {
-            drive.sourceDeviceName?.let {
-                manuallyUnmountedDevices.add(it)
-                saveManuallyUnmountedDevices()
-            }
+            drive.sourceDeviceName?.let(app.fayaz.otgmaster.engine.MountCoordinator::markManuallyUnmounted)
         }
         app.fayaz.otgmaster.engine.MountCoordinator.unmount(drive, disconnected, onTornDown)
     }
@@ -2315,22 +2271,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun filterAutoMountCandidates(candidates: List<UsbDeviceCandidate>): List<UsbDeviceCandidate> {
-        if (!autoMountEnabled.value) return emptyList()
-        val excluded = excludedDeviceKeys.value
-        return candidates.filter {
-            it.deviceName !in autoMountAttempted &&
-            it.deviceName !in manuallyUnmountedDevices &&
-            it.deviceName !in sessionPlaintextCreds &&
-            it.candidates.any { c -> credentialStore.has(it.deviceName, c.startBlock) } &&
-            it.deviceName !in excluded
-        }
-    }
+    private fun filterAutoMountCandidates(candidates: List<UsbDeviceCandidate>): List<UsbDeviceCandidate> =
+        app.fayaz.otgmaster.engine.MountCoordinator.autoMountChoice(candidates, autoMountEnabled.value,
+            excludedDeviceKeys.value) { key, start -> credentialStore.has(key, start) }
 
     private fun triggerAutoMount(newCandidates: List<UsbDeviceCandidate>) {
         val toMount = filterAutoMountCandidates(newCandidates)
         if (toMount.isEmpty()) return
-        toMount.forEach { autoMountAttempted.add(it.deviceName) }
+        toMount.forEach { app.fayaz.otgmaster.engine.MountCoordinator.autoMountAttempted.add(it.deviceName) }
         // Debounce: accumulate hub devices that arrive in rapid succession, then
         // fire one combined biometric prompt for all of them after a short delay.
         pendingAutoMountDevices.addAll(toMount)
