@@ -27,7 +27,7 @@ class E2eMountReceiver : BroadcastReceiver() {
         when (intent.action) {
             ACTION_UNMOUNT_ALL -> {
                 val unmount = OtgMasterState.unmountAllRequest
-                if (unmount == null) Log.w(TAG, "no unmount handler — is MainActivity running?") else unmount()
+                if (unmount == null) Log.w(TAG, "no unmount handler: the engine installs it in the main process (MountCoordinator.init)") else unmount()
                 Log.i(TAG, "unmount requested")
             }
             ACTION_MOUNT -> {

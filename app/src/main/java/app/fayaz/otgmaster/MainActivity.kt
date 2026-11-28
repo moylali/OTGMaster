@@ -152,17 +152,6 @@ class MainActivity : AppCompatActivity() {
         const val SHARE_TARGET_CATEGORY = "app.fayaz.otgmaster.category.SHARE_TARGET"
         private const val PREF_ASKED_NOTIFICATIONS = "asked_notification_permission"
 
-        /** When Android last started this activity for a USB plug-in (elapsedRealtime). */
-        @Volatile private var attachLaunchAt = 0L
-        /** An instance is started (visible); it hears plug-ins through MountCoordinator's receiver. */
-        @Volatile private var started = false
-
-        /**
-         * Whether a plug-in at [pluggedAt] reached the app: Android started it for the drive (it
-         * is the default app; the start can come just before the broadcast), or it is on screen.
-         * [app.fayaz.otgmaster.usb.UsbPlugInReceiver] posts its notification when neither.
-         */
-        fun handledSince(pluggedAt: Long): Boolean = started || attachLaunchAt >= pluggedAt - 5_000
         private const val PREF_BACKUPS_HIDDEN = "backups_hidden"
         /** Whether the hint pointing at the Drives icon has been shown; it is shown once. */
         const val PREF_SLIDER_HINT_SEEN = "slider_hint_seen"
@@ -374,7 +363,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) attachLaunchAt = android.os.SystemClock.elapsedRealtime()
+        // For the plug-in notice, which asks the engine whether a screen took the plug-in (5f).
+        if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) engine.usbLaunch()
         // A USB attach starts this activity singleTop, which reuses it only when it is on top.
         // With the notifications question above it, Android made a second MainActivity over
         // the first (Pixel 7 Pro, Android 17): the second mounted while the first still waited
@@ -645,7 +635,7 @@ class MainActivity : AppCompatActivity() {
         handleOpenMounted(intent)
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             engine.usbAttached(intent.getParcelableExtraCompat<UsbDevice>(UsbManager.EXTRA_DEVICE), fromIntent = true)
-            attachLaunchAt = android.os.SystemClock.elapsedRealtime()
+            engine.usbLaunch()
             notificationAskedThisPlugIn = false
             notificationsOffLogged = false
             refreshDevices()
@@ -655,11 +645,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        started = true
+        if (screenAttached) engine.screenStarted(screenToken, true)
     }
 
     override fun onStop() {
-        started = false
+        if (screenAttached) engine.screenStarted(screenToken, false)
         super.onStop()
     }
 

@@ -1966,7 +1966,7 @@ object Benchmark {
         val unmountAll = OtgMasterState.unmountAllRequest
         val mountReq = OtgMasterState.mountRequest
         if (unmountAll == null || mountReq == null) {
-            why("the unmount or mount handler is unavailable (MainActivity installs the unmount one), so a " +
+            why("the unmount or mount handler is unavailable (the engine installs both in the main process), so a " +
                 "remount cannot be performed and on-disk state cannot be judged")
             return false
         }
