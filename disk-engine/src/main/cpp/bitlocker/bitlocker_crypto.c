@@ -86,6 +86,7 @@ struct bitlk_ctx *bitlk_ctx_new(int mode, const uint8_t *key, size_t key_len, ui
         }
         break;
     case BITLK_MODE_XTS:
+    case BITLK_MODE_XTS_IV512:
         if (key_len == 32 || key_len == 64)
             rc = mbedtls_aes_xts_setkey_enc(&c->xts_enc, key, (unsigned) key_len * 8) |
                  mbedtls_aes_xts_setkey_dec(&c->xts_dec, key, (unsigned) key_len * 8);
@@ -238,8 +239,9 @@ int bitlk_crypt_sectors(const struct bitlk_ctx *c, int encrypt, uint64_t first_s
         uint64_t sector = first_sector + s;
         uint8_t iv[16] = {0};
         int rc;
-        if (c->mode == BITLK_MODE_XTS) {
-            for (int b = 0; b < 8; b++) iv[b] = (uint8_t) (sector >> (8 * b));
+        if (c->mode == BITLK_MODE_XTS || c->mode == BITLK_MODE_XTS_IV512) {
+            uint64_t tweak = c->mode == BITLK_MODE_XTS ? sector : first_sector + s * (c->sector_size / 512);
+            for (int b = 0; b < 8; b++) iv[b] = (uint8_t) (tweak >> (8 * b));
             rc = mbedtls_aes_crypt_xts((mbedtls_aes_xts_context *) (encrypt ? &c->xts_enc : &c->xts_dec),
                                        encrypt ? MBEDTLS_AES_ENCRYPT : MBEDTLS_AES_DECRYPT,
                                        c->sector_size, iv, sec, sec);

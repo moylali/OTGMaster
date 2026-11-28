@@ -14,13 +14,18 @@ import kotlin.concurrent.write
  * A LUKS2 data segment encrypted aes-xts-plain64 with sectors larger than 512
  * bytes — cryptsetup's default since 2.4 wherever the device allows it.
  *
- * Each [sectorSize]-byte sector is one XTS data unit, and its tweak counts in
- * those sectors (dm-crypt's iv_large_sectors, which LUKS2 always uses), starting
- * at [ivTweak] for the segment's first sector. Device blocks stay 512 bytes, so a
- * read is widened to whole sectors and a partial write read-modify-writes them.
+ * Each [sectorSize]-byte sector is one XTS data unit, but its tweak counts
+ * 512-byte units from the segment's start, plus [ivTweak]: the sector at byte b
+ * of the segment has tweak ivTweak + b / 512. That is dm-crypt's default, and
+ * cryptsetup allows its alternative (iv_large_sectors, the tweak counted in whole
+ * sectors) only for plain devices, never for LUKS2. This class used to count in
+ * whole sectors, so every sector after the first decrypted to noise on a volume
+ * cryptsetup had written; the tests that passed then wrote their data with a
+ * script that made the same mistake. Device blocks stay 512 bytes, so a read is
+ * widened to whole sectors and a partial write read-modify-writes them.
  *
- * The XTS itself is bitlocker_crypto's (BitLocker's XTS mode is the same
- * construction); only the sector size and starting tweak differ.
+ * The XTS itself is bitlocker_crypto's, in its MODE_XTS_IV512; BitLocker's own
+ * XTS mode counts the tweak in whole sectors and is unchanged.
  */
 class LargeSectorXtsDevice(
     private val device: RawBlockDevice,
@@ -36,7 +41,7 @@ class LargeSectorXtsDevice(
     private val lifecycle = ReentrantReadWriteLock()
 
     @Volatile private var handle: Long =
-        BitLockerNative.newContext(BitLockerNative.MODE_XTS, masterKey, sectorSize).also {
+        BitLockerNative.newContext(BitLockerNative.MODE_XTS_IV512, masterKey, sectorSize).also {
             masterKey.fill(0)
             if (it == 0L) throw IOException("cannot set up aes-xts with $sectorSize-byte sectors")
         }
@@ -56,7 +61,7 @@ class LargeSectorXtsDevice(
     private fun readWhole(from: Long, to: Long): ByteArray {
         val h = checkOpen()
         val data = device.readBlocks(payloadStartBlock + from / bs, ((to - from) / bs).toInt())
-        val rc = BitLockerNative.cryptSectors(h, false, ivTweak + from / sectorSize, data, 0, data.size)
+        val rc = BitLockerNative.cryptSectors(h, false, ivTweak + from / 512, data, 0, data.size)
         if (rc != 0) throw IOException("LUKS2 decryption failed at byte $from (rc=$rc)")
         return data
     }
@@ -81,7 +86,7 @@ class LargeSectorXtsDevice(
         val aTo = (to + sectorSize - 1) / sectorSize * sectorSize
         val buf = if (aFrom == from && aTo == to) data.copyOf()
             else readWhole(aFrom, aTo).also { System.arraycopy(data, 0, it, (from - aFrom).toInt(), data.size) }
-        val rc = BitLockerNative.cryptSectors(h, true, ivTweak + aFrom / sectorSize, buf, 0, buf.size)
+        val rc = BitLockerNative.cryptSectors(h, true, ivTweak + aFrom / 512, buf, 0, buf.size)
         if (rc != 0) throw IOException("LUKS2 encryption failed at byte $aFrom (rc=$rc)")
         device.writeBlocks(payloadStartBlock + aFrom / bs, buf)
     }

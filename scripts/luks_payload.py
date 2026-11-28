@@ -6,11 +6,21 @@ without root, and without the app's code.
 cryptsetup supplies the master key (`luksDump --dump-volume-key`) and the data
 segment's offset, sector size and IV start; Python's `cryptography` does
 aes-xts-plain64 with one XTS data unit per sector and the tweak counted in
-sectors (LUKS2 always uses large-sector IVs). Opening the image for real needs
-dm-crypt and root; this is the same transform without either.
+512-byte units whatever the sector size, as dm-crypt does for LUKS (cryptsetup
+offers large-sector IVs for plain devices only). Until 2026-11-28 this counted the
+tweak in whole sectors, which agreed with the app and with nothing else: every
+sector after the first of a 4096-byte-sector volume came out as noise through
+cryptsetup. Opening the image for real needs dm-crypt and root; this is the same
+transform without either.
 
     python3 scripts/luks_payload.py encrypt LUKS.img PASSWORD PLAIN.img
     python3 scripts/luks_payload.py decrypt LUKS.img PASSWORD OUT.img
+    python3 scripts/luks_payload.py retweak LUKS.img PASSWORD -
+
+retweak rewrites, in place, a payload encrypted with the old whole-sector tweak
+(this script and the app before 2026-11-28) the way cryptsetup expects it: the test
+images and device-matrix partitions built with 4096-byte sectors before then. A
+512-byte-sector image is the same either way and is left alone.
 """
 import json
 import re
@@ -49,9 +59,10 @@ def layout(image, password):
 
 
 def crypt(encrypt, key, sector, first, data):
+    """`first` is the tweak of data[0], in 512-byte units."""
     out = bytearray()
     for i in range(0, len(data), sector):
-        c = Cipher(algorithms.AES(key), modes.XTS((first + i // sector).to_bytes(16, "little")))
+        c = Cipher(algorithms.AES(key), modes.XTS((first + i // 512).to_bytes(16, "little")))
         op = c.encryptor() if encrypt else c.decryptor()
         out += op.update(data[i:i + sector]) + op.finalize()
     return bytes(out)
@@ -66,7 +77,7 @@ def main(action, image, password, other):
                 if len(chunk) % sector:
                     raise SystemExit(f"plain image is not a whole number of {sector}-byte sectors")
                 dst.seek(offset + pos)
-                dst.write(crypt(True, key, sector, iv_start + pos // sector, chunk))
+                dst.write(crypt(True, key, sector, iv_start + pos // 512, chunk))
                 pos += len(chunk)
     elif action == "decrypt":
         with open(image, "rb") as src, open(other, "wb") as dst:
@@ -74,7 +85,27 @@ def main(action, image, password, other):
             pos = 0
             while chunk := src.read(1 << 20):
                 chunk = chunk[: len(chunk) // sector * sector]
-                dst.write(crypt(False, key, sector, iv_start + pos // sector, chunk))
+                dst.write(crypt(False, key, sector, iv_start + pos // 512, chunk))
+                pos += len(chunk)
+    elif action == "retweak":
+        if sector == 512:
+            print(f"{image}: 512-byte sectors, the tweak is the same either way; nothing to do")
+            return
+        with open(image, "r+b") as f:
+            pos = 0
+            while True:
+                f.seek(offset + pos)
+                chunk = f.read(1 << 22)
+                chunk = chunk[: len(chunk) // sector * sector]
+                if not chunk:
+                    break
+                old = bytearray()
+                for i in range(0, len(chunk), sector):
+                    t = iv_start + (pos + i) // sector   # the old, wrong, whole-sector count
+                    d = Cipher(algorithms.AES(key), modes.XTS(t.to_bytes(16, "little"))).decryptor()
+                    old += d.update(chunk[i:i + sector]) + d.finalize()
+                f.seek(offset + pos)
+                f.write(crypt(True, key, sector, iv_start + pos // 512, bytes(old)))
                 pos += len(chunk)
     else:
         raise SystemExit(__doc__)

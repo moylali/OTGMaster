@@ -71,10 +71,20 @@ LUKS breaks both:
 
 - `aes-xts-plain64` is commonly 512-bit (two 256-bit halves) but **256-bit is legal**
   (two 128-bit halves). The key length must become a parameter.
-- LUKS2 segments carry a `sector_size` of 512, 1024, 2048 or **4096**. The XTS tweak
-  advances per *sector*, so a 4096-byte sector size changes the tweak sequence
-  entirely. Getting this wrong decrypts to plausible-looking garbage rather than
-  failing loudly.
+- LUKS2 segments carry a `sector_size` of 512, 1024, 2048 or **4096**. Each sector is
+  one XTS data unit, but the tweak still counts **512-byte units**: the 4096-byte
+  sector at byte b of the segment has tweak `iv_tweak + b / 512`, so consecutive
+  sectors' tweaks go 0, 8, 16. That is dm-crypt without `iv_large_sectors`, and
+  cryptsetup offers that flag for plain devices only. Getting this wrong decrypts every
+  sector after the first to plausible-looking garbage rather than failing loudly.
+
+  This note used to say the tweak advances per sector, and the app was built that way
+  in `6e7bbdd`. Its tests passed because their ciphertext came from
+  `scripts/luks_payload.py`, which made the same mistake. On 2026-11-28 the kernel failed
+  e2fsck on device-matrix Drive 4's LUKS2-4K partitions while our verifier passed them.
+  Data that `cryptsetup reencrypt --encrypt` wrote in user space decrypted only with the
+  512-byte count, and the kernel passed e2fsck on the partition once it was re-encrypted
+  that way. `LuksSectorSizeTest` now checks against cryptsetup's own ciphertext.
 
 ### 2.3 Cipher modes other than XTS
 

@@ -21,6 +21,14 @@ enum bitlk_mode {
     BITLK_MODE_CBC = 1,          /* AES-CBC, IV = E(K, le64 byte offset) */
     BITLK_MODE_CBC_ELEPHANT = 2, /* the same, with the Elephant diffuser */
     BITLK_MODE_XTS = 3,          /* AES-XTS, tweak = le64 sector number */
+    /*
+     * AES-XTS as dm-crypt does it for LUKS2: one data unit per sector, but the tweak
+     * counts 512-byte units whatever the sector size (dm-crypt without
+     * iv_large_sectors, which cryptsetup allows only for plain devices). For this
+     * mode `first_sector` is the first data unit's tweak, in 512-byte units, and
+     * each further sector adds sector_size / 512.
+     */
+    BITLK_MODE_XTS_IV512 = 4,
 };
 
 /*
@@ -54,7 +62,8 @@ void bitlk_ctx_free(struct bitlk_ctx *ctx);
 /*
  * Encrypts (encrypt != 0) or decrypts `len` bytes in place, a whole number of
  * sectors, the first of which is sector `first_sector` in units of the volume's
- * sector size, counted from the start of the volume. 0 on success.
+ * sector size, counted from the start of the volume (for BITLK_MODE_XTS_IV512, the
+ * first sector's tweak in 512-byte units). 0 on success.
  */
 int bitlk_crypt_sectors(const struct bitlk_ctx *ctx, int encrypt, uint64_t first_sector,
                         uint8_t *buf, size_t len);

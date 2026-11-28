@@ -12,6 +12,8 @@ object BitLockerNative {
     const val MODE_CBC = 1
     const val MODE_CBC_ELEPHANT = 2
     const val MODE_XTS = 3
+    /** AES-XTS with the tweak in 512-byte units at any sector size: LUKS2 as dm-crypt does it. */
+    const val MODE_XTS_IV512 = 4
 
     /** The 0x100000-round SHA-256 stretch of [initial] (32 bytes) with [salt] (16). */
     @JvmStatic external fun stretchKey(initial: ByteArray, salt: ByteArray): ByteArray?
