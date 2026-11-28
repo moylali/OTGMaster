@@ -193,7 +193,6 @@ class MainActivity : AppCompatActivity() {
     /** The partition whose "transfer in progress" dialog is up, for Unmount. */
     private val unmountBusyDialog = mutableStateOf<String?>(null)
 
-    private val sessionPlaintextCreds get() = app.fayaz.otgmaster.engine.MountCoordinator.sessionPlaintextCreds
     private val excludedDeviceKeys = mutableStateOf<Set<String>>(emptySet())
     /** Settings → Read-only mode: the default for any partition with no choice of its own. */
     private val readOnlyDefault = mutableStateOf(false)
@@ -529,7 +528,11 @@ class MainActivity : AppCompatActivity() {
                         usbHint = ss.usbHint,
                         onEject = { d -> ejectTapped(d) },
                         onCancelEject = { key -> cancelEject(key) },
-                        sessionCredentials = sessionPlaintextCreds,
+                        // Fetched through the door when which partitions have them changes (5e): the
+                        // screen's copy lives as long as the form shows it, as the engine's map did.
+                        sessionCredentials = remember(ss.sessionPartitions) {
+                            ss.sessionPartitions.keys.mapNotNull { k -> engine.sessionCredentials(k)?.let { k to it } }.toMap()
+                        },
                         hasCachedCreds = { deviceKey, startBlock -> engine.hasSaved(deviceKey, startBlock) },
                         isExcluded = { deviceKey -> deviceKey in excludedDeviceKeys.value },
                         readOnlyDefault = readOnlyDefault.value,
@@ -1271,8 +1274,8 @@ class MainActivity : AppCompatActivity() {
         protect: app.fayaz.otgmaster.veracrypt.HiddenVolumeCredentials?,
         onComplete: () -> Unit,
     ) {
-        val session = sessionPlaintextCreds[deviceName]?.takeIf { it.candidateStartBlock == candidate.startBlock }
-        if (session == null && !engine.hasSaved(deviceName, candidate.startBlock)) {
+        val session = screen.state.value.sessionPartitions[deviceName] == candidate.startBlock
+        if (!session && !engine.hasSaved(deviceName, candidate.startBlock)) {
             appendLog(getString(R.string.log_credentials_none_saved))
             onComplete()
             return

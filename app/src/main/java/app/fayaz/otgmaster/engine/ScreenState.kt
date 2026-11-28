@@ -42,6 +42,12 @@ data class ScreenState(
     val disconnectedDrives: List<DisconnectedDrive> = emptyList(),
     val disconnectHistory: Map<String, List<DisconnectEvent>> = emptyMap(),
     val benchmarkRunning: Boolean = false,
+    /**
+     * Which partition of each device has this session's credentials, by device key: no secret,
+     * only where the form pre-fills from and quick unlock can use. The credentials themselves
+     * are asked for through the door when the form shows that device (5e).
+     */
+    val sessionPartitions: Map<String, Long> = emptyMap(),
 )
 
 /** The engine's side: the current [ScreenState], and when it changes. */
@@ -59,6 +65,7 @@ object ScreenStateDoor {
         disconnectedDrives = OtgMasterState.disconnectedDrives.value,
         disconnectHistory = OtgMasterState.disconnectHistory.value,
         benchmarkRunning = OtgMasterState.benchmarkRunning.value,
+        sessionPartitions = MountCoordinator.sessionPlaintextCreds.mapValues { it.value.candidateStartBlock },
     )
 
     /**
@@ -110,6 +117,7 @@ object ScreenStateJson {
         }))
         .put("disconnectHistory", JSONObject().apply { s.disconnectHistory.forEach { (k, v) -> put(k, JSONArray(v.map(::event))) } })
         .put("benchmarkRunning", s.benchmarkRunning)
+        .put("sessionPartitions", JSONObject().apply { s.sessionPartitions.forEach { (k, v) -> put(k, v) } })
         .toString()
 
     private fun event(e: DisconnectEvent) = JSONObject().put("atMillis", e.atMillis)
@@ -145,6 +153,7 @@ object ScreenStateJson {
                 m.keys().asSequence().associateWith { k -> m.getJSONArray(k).let { a -> (0 until a.length()).map { event(a.getJSONObject(it)) } } }
             },
             benchmarkRunning = o.getBoolean("benchmarkRunning"),
+            sessionPartitions = o.getJSONObject("sessionPartitions").let { m -> m.keys().asSequence().associateWith { m.getLong(it) } },
         )
     }
 }

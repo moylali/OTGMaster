@@ -90,6 +90,15 @@ class OtgEngineProvider : ContentProvider() {
             M_SCREEN_EVENTS -> out.putString(K_EVENTS, ScreenEvent.encode(ScreenRelay.take(arg!!)))
             M_LOG -> OtgMasterState.log(arg!!)
             // The settings the engine reads (5d): written in its process.
+            // This session's credentials for one device, for the form to pre-fill (5e). The
+            // password crosses as a char array made for the call, which the screen clears (in one
+            // process it is this same array).
+            M_SESSION_CREDENTIALS -> onMain { MountCoordinator.sessionPlaintextCreds[arg!!] }?.let { c ->
+                out.putCharArray(K_PASSWORD, c.password.toCharArray())
+                out.putString(K_PIM, c.pim); out.putStringArrayList(K_KEYFILES, ArrayList(c.keyfileUris.map { it.toString() }))
+                out.putString(K_CIPHER, c.cipherName); out.putString(K_HASH, c.hashName)
+                out.putLong(K_START, c.candidateStartBlock); out.putString(K_CONTAINER, c.containerType.name)
+            }
             M_SETTINGS -> {
                 out.putBoolean(K_AUTO_MOUNT, MountCoordinator.autoMountOn())
                 out.putBoolean(K_READ_ONLY, MountCoordinator.readOnlyDefault())
@@ -294,6 +303,7 @@ class OtgEngineProvider : ContentProvider() {
         const val M_USB_ATTACHED = "usbAttached"; const val M_CLEAR_EJECTED = "clearEjected"
         const val M_DISMISS_DISCONNECTED = "dismissDisconnected"
         const val M_LOG_FAILURE = "logFailure"; const val M_ANDROID_HOLDS_USB = "androidHoldsUsb"
+        const val M_SESSION_CREDENTIALS = "sessionCredentials"; const val K_CONTAINER = "container"
         const val M_SETTINGS = "settings"; const val M_SET_AUTO_MOUNT = "setAutoMount"
         const val M_SET_READ_ONLY_DEFAULT = "setReadOnlyDefault"; const val M_SET_READ_ONLY_CHOICE = "setReadOnlyChoice"
         const val K_CHOICES = "choices"
@@ -386,6 +396,24 @@ class OtgEngineClient(context: Context) {
         call(OtgEngineProvider.M_LOG_FAILURE, what, Bundle().apply {
             putString(OtgEngineProvider.K_KIND, kind); putString(OtgEngineProvider.K_REASON, app.fayaz.otgmaster.reasonOf(e))
         })
+    }
+
+    /**
+     * This session's credentials for [deviceKey], for the unlock form to pre-fill, or null. The
+     * password comes as a char array and is made the String the form's field holds; the array is cleared.
+     */
+    fun sessionCredentials(deviceKey: String): app.fayaz.otgmaster.security.CredentialStore.Credentials? {
+        val b = call(OtgEngineProvider.M_SESSION_CREDENTIALS, deviceKey)
+        val chars = b.getCharArray(OtgEngineProvider.K_PASSWORD) ?: return null
+        return try {
+            app.fayaz.otgmaster.security.CredentialStore.Credentials(
+                String(chars), b.getString(OtgEngineProvider.K_PIM).orEmpty(),
+                b.getStringArrayList(OtgEngineProvider.K_KEYFILES).orEmpty().map(Uri::parse),
+                b.getString(OtgEngineProvider.K_CIPHER).orEmpty(), b.getString(OtgEngineProvider.K_HASH).orEmpty(),
+                b.getLong(OtgEngineProvider.K_START),
+                app.fayaz.otgmaster.veracrypt.ContainerType.valueOf(b.getString(OtgEngineProvider.K_CONTAINER)!!),
+            )
+        } finally { chars.fill('\u0000') }
     }
 
     /** The settings the engine reads: Auto mount, Read-only mode, and each partition's own read-only choice. */

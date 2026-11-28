@@ -30,6 +30,7 @@ class ScreenStateJsonTest {
             ),
             disconnectHistory = mapOf("5451:4102:071C#2048" to listOf(e1, e2), "x#Partition 2" to listOf(e2)),
             benchmarkRunning = true,
+            sessionPartitions = mapOf("5451:4102:071C" to 2048L, "qemu:/dev/block/sda" to 0L),
         )
         assertEquals(s, ScreenStateJson.decode(ScreenStateJson.encode(s)))
         val done = s.copy(driveOperation = DriveOperation("Format", "Done", null, finished = true, error = "IOException: gone"))
