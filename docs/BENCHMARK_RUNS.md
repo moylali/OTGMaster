@@ -33,6 +33,23 @@ to a row here.
 
 ---
 
+## Commit hashes after the merge of #216
+
+#216 (slices 3a to 3c of the engine split, and the drive card fix) was rebase-merged, so `main`
+has new hashes; the tree at `3b792cd` is the PR head's, `40fce9d`. The runs below name the
+builds from before the PR was rebased onto `af51b3a`: `48390d0` became `96d29e3` at the head,
+and `ff48f1a`, the card fix, became `f2ff798`.
+
+| At the PR head | On `main` | Commit |
+|---|---|---|
+| `e08f2562` | `90d31a68` | refactor(ui): the main screen shows drive snapshots and acts by id |
+| `2fde7257` | `d6bb506e` | refactor(ui): the unlock form shows device snapshots, with no USB connection |
+| `59771bcf` | `32c2ccea` | refactor(engine): opening and probing a plugged-in drive moves to MountCoordinator |
+| `835e6641` | `7ada84e0` | refactor(engine): the USB broadcasts are heard by MountCoordinator, for the process |
+| `96d29e33` | `e251fb5f` | refactor(engine): USB permission, the stale-connection sweep, re-offers and the QEMU probe move to MountCoordinator |
+| `f2ff7983` | `bcf320cf` | fix(ui): Format, Encrypt and Recovery were missing from every drive card |
+| `40fce9d0` | `3b792cdc` | docs: #214's hash table; slices 3b and 3c on the OnePlus 7 with D4 unplugged; changelog |
+
 ## Commit hashes after the merge of #214
 
 #214 (a document query that finished late no longer answers "busy") was rebase-merged, so
