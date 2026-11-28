@@ -26,8 +26,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.Badge
-import app.fayaz.otgmaster.backup.BackupRunner
-import app.fayaz.otgmaster.backup.BackupMounts
 import app.fayaz.otgmaster.OtgMasterState
 import androidx.compose.runtime.State
 import androidx.compose.material3.Button
@@ -70,18 +68,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.fayaz.otgmaster.R
 import app.fayaz.otgmaster.backup.BackupDelays
-import app.fayaz.otgmaster.backup.BackupExecutor
 import app.fayaz.otgmaster.backup.BackupJob
 import app.fayaz.otgmaster.backup.BackupPrompts
 import app.fayaz.otgmaster.backup.BackupScheduler
 import app.fayaz.otgmaster.backup.BackupSecrets
-import app.fayaz.otgmaster.backup.BackupTargets
 import app.fayaz.otgmaster.backup.Endpoint
 import app.fayaz.otgmaster.backup.Format
-import app.fayaz.otgmaster.backup.JobStore
+import app.fayaz.otgmaster.engine.BackupClient
 import app.fayaz.otgmaster.backup.JobType
-import app.fayaz.otgmaster.backup.Retention
-import app.fayaz.otgmaster.backup.Schedule
 import app.fayaz.otgmaster.backup.VolumeInfo
 import app.fayaz.otgmaster.backup.waitingOnUser
 import app.fayaz.otgmaster.extension.ExtensionContract
@@ -153,8 +147,8 @@ data class BackupDevice(val driveId: String?, val title: String, val readOnly: B
         /** The phone's storage, then every mounted partition except other mounted backups. */
         fun available(context: Context): List<BackupDevice> =
             listOf(BackupDevice(null, context.getString(R.string.backup_device_phone))) +
-                app.fayaz.otgmaster.OtgMasterState.mountedDrives
-                    .filter { it.fileSystem !is app.fayaz.otgmaster.backup.restic.ResticFileSystem }
+                app.fayaz.otgmaster.engine.OtgEngineClient(context).drives()
+                    .filterNot { it.isBackup }
                     .map { BackupDevice(it.id, "${it.sourceDeviceDisplayName ?: it.name} · ${it.partitionLabel} (${it.filesystemName})", it.isReadOnly) }
     }
 }
@@ -177,6 +171,7 @@ private data class End(val device: BackupDevice, val folder: Uri? = null)
 fun BackupSetupDialog(driveId: String, driveTitle: String, title: Int = R.string.backup_setup_title_new, allowManual: Boolean = true, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val devices = remember { BackupDevice.available(context) }
+    val backups = remember { BackupClient.get(context) }
     val here = devices.firstOrNull { it.driveId == driveId } ?: BackupDevice(driveId, driveTitle)
     var source by remember { mutableStateOf(End(devices.first())) }
     var target by remember { mutableStateOf(End(here)) }
@@ -211,14 +206,10 @@ fun BackupSetupDialog(driveId: String, driveTitle: String, title: Int = R.string
         error = null
         checking = true
         scope.launch {
-            val found = withContext(Dispatchers.IO) {
-                runCatching { BackupTargets.findExisting(context, into, uri) }.onFailure {
-                    app.fayaz.otgmaster.OtgMasterState.logFailure("backup-existing", "Could not read the chosen folder", it)
-                }.getOrNull()
-            }
+            val found = withContext(Dispatchers.IO) { backups.findExisting(into, uri) }
             checking = false
             val problem = when (found) {
-                is BackupTargets.Existing.Found -> {
+                is BackupClient.Existing.Found -> {
                     existing = found.name
                     existingChecked = false
                     name = found.name
@@ -227,9 +218,9 @@ fun BackupSetupDialog(driveId: String, driveTitle: String, title: Int = R.string
                     confirm = ""
                     null
                 }
-                BackupTargets.Existing.NotInTarget -> context.getString(R.string.backup_existing_not_in_target, VolumeInfo.displayPath(context, into))
-                BackupTargets.Existing.NoBackup -> context.getString(R.string.backups_browse_none)
-                null -> context.getString(R.string.backup_target_unreadable, VolumeInfo.displayPath(context, uri))
+                BackupClient.Existing.NotInTarget -> context.getString(R.string.backup_existing_not_in_target, VolumeInfo.displayPath(context, into))
+                BackupClient.Existing.NoBackup -> context.getString(R.string.backups_browse_none)
+                BackupClient.Existing.Unreadable -> context.getString(R.string.backup_target_unreadable, VolumeInfo.displayPath(context, uri))
             }
             if (problem != null) {
                 app.fayaz.otgmaster.OtgMasterState.log("Select existing: $problem")
@@ -346,11 +337,7 @@ fun BackupSetupDialog(driveId: String, driveTitle: String, title: Int = R.string
                             error = null
                             checking = true
                             scope.launch {
-                                val opens = withContext(Dispatchers.IO) {
-                                    runCatching { BackupTargets.opensExisting(context, into, folder, password) }.onFailure {
-                                        app.fayaz.otgmaster.OtgMasterState.logFailure("backup-existing", "Could not open the backup \"$folder\"", it)
-                                    }.getOrDefault(false)
-                                }
+                                val opens = withContext(Dispatchers.IO) { backups.opensExisting(into, folder, password.toCharArray()) }
                                 checking = false
                                 if (opens) { existingChecked = true; confirm = password; saved = true }
                                 else {
@@ -388,41 +375,13 @@ fun BackupSetupDialog(driveId: String, driveTitle: String, title: Int = R.string
                 onClick = {
                     val src = source.folder!!
                     val dst = target.folder!!
-                    val folderName = name.trim().replace('/', '-')
                     error = null
                     checking = true
                     scope.launch {
-                        val problem = if (src == dst) context.getString(R.string.backup_same_folder) else withContext(Dispatchers.IO) {
-                            runCatching {
-                                BackupTargets.refusal(context, JobStore.get(context).jobs.value, dst, folderName, incremental, password)
-                            }.getOrElse {
-                                app.fayaz.otgmaster.OtgMasterState.logFailure("backup-target", "Could not check the chosen target", it)
-                                context.getString(R.string.backup_target_unreadable, it.message ?: it.javaClass.simpleName)
-                            }
+                        // The engine checks the target against the other jobs, then saves the job and starts it.
+                        error = withContext(Dispatchers.IO) {
+                            backups.create(src, source.device.title, dst, target.device.title, name, incremental, intervalHours, password.toCharArray())
                         }
-                        if (problem != null) {
-                            app.fayaz.otgmaster.OtgMasterState.log("Backup \"${name.trim()}\" not created: $problem")
-                            error = problem
-                            checking = false
-                            return@launch
-                        }
-                        error = runCatching {
-                            val job = BackupJob(
-                                name = name.trim(),
-                                type = if (incremental) JobType.INCREMENTAL else JobType.ONE_TIME_COPY,
-                                source = Endpoint(src.toString(), source.device.title, VolumeInfo.kindOf(src), VolumeInfo.capture(context, src, withFreeSpace = false)),
-                                destination = Endpoint(dst.toString(), target.device.title, VolumeInfo.kindOf(dst), VolumeInfo.capture(context, dst, withFreeSpace = false)),
-                                destinationFolder = folderName,
-                                schedule = Schedule(intervalHours = intervalHours, autoRun = intervalHours > 0, remindAfterHours = 0),
-                                retention = if (incremental) Retention(keepLast = 3, keepDaily = 7, keepWeekly = 4, keepMonthly = 12) else Retention(),
-                            )
-                            if (incremental) BackupSecrets(context).setPassword(job.id, password)
-                            JobStore.get(context).upsert(job)
-                            BackupExecutor.start(context, job.id, BackupExecutor.Op.Backup("first"))
-                            BackupPrompts.showProgress(job.id)
-                            app.fayaz.otgmaster.OtgMasterState.log("Backup \"${job.name}\" created: ${VolumeInfo.displayPath(context, src)} → " +
-                                "${VolumeInfo.displayPath(context, dst)}/${job.destinationFolder} (${if (incremental) "incremental" else "plain"})")
-                        }.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }
                         checking = false
                         if (error == null) onDismiss()
                     }
@@ -487,10 +446,8 @@ fun BackupTypesInfoDialog(onDismiss: () -> Unit) {
 @Composable
 fun BackupJobsDialog(driveId: String, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val store = remember { JobStore.get(context) }
-    val all by store.jobs.collectAsState()
-    store.revision.collectAsState().value // recompose on history changes
-    val jobs = jobsForDrive(all, driveId)
+    val state by BackupClient.get(context).state.collectAsState()
+    val jobs = jobsForDrive(state.jobs, driveId)
     val actions = rememberJobActions(onMounted = onDismiss)
 
     AlertDialog(
@@ -505,9 +462,7 @@ fun BackupJobsDialog(driveId: String, onDismiss: () -> Unit) {
                         BackupEnds(job)
                         Text(stringResource(R.string.backup_last_success, Format.ago(job.lastSuccessAt)), style = MaterialTheme.typography.bodySmall)
                         job.lastMessage?.let { Text("${job.lastStatus?.lowercase() ?: ""}: $it", style = MaterialTheme.typography.bodySmall) }
-                        val snaps = store.snapshots(job.id)
-                        if (snaps.isNotEmpty()) Text(stringResource(R.string.backup_snapshots, snaps.size, Format.dateTime(snaps.last().time)),
-                            style = MaterialTheme.typography.bodySmall)
+                        SnapshotsLine(state.snapshots[job.id])
                         JobActionsRow(job, actions)
                     }
                     HorizontalDivider()
@@ -522,9 +477,10 @@ fun BackupJobsDialog(driveId: String, onDismiss: () -> Unit) {
 @Composable
 fun rememberReachableJobs(jobs: List<BackupJob>): Set<String>? {
     val context = LocalContext.current
+    val backups = remember { BackupClient.get(context) }
     val reachable by produceState<Set<String>?>(null, jobs) {
         while (true) {
-            value = withContext(Dispatchers.IO) { jobs.filter { BackupScheduler.reachable(context, it) }.map { it.id }.toSet() }
+            value = withContext(Dispatchers.IO) { backups.reachable(jobs.map { it.id }) }
             delay(2000)
         }
     }
@@ -537,8 +493,10 @@ fun rememberReachableJobs(jobs: List<BackupJob>): Set<String>? {
  */
 @Composable
 fun JobStatusLine(job: BackupJob, reachable: Boolean?) {
-    val busy by BackupExecutor.busy.collectAsState()
-    val runs by BackupExecutor.runs.collectAsState()
+    val backups = BackupClient.get(LocalContext.current)
+    val state by backups.state.collectAsState()
+    val busy = state.busy
+    val runs = state.runs
     val now = System.currentTimeMillis()
     val small = MaterialTheme.typography.bodySmall
     val tag = "backup_status_${job.name}"
@@ -549,7 +507,7 @@ fun JobStatusLine(job: BackupJob, reachable: Boolean?) {
         }
         job.id in busy && runs[job.id]?.waiting == true -> Text(stringResource(R.string.backup_state_waiting), style = small,
             modifier = Modifier.semantics { contentDescription = tag })
-        job.id in busy -> TextButton(onClick = { BackupPrompts.showProgress(job.id) }, modifier = Modifier.semantics { contentDescription = tag }) {
+        job.id in busy -> TextButton(onClick = { backups.showProgress(job.id) }, modifier = Modifier.semantics { contentDescription = tag }) {
             Text(stringResource(R.string.backup_state_in_progress), style = small)
         }
         job.schedule.isManual -> Unit
@@ -581,7 +539,7 @@ fun rememberJobActions(onMounted: () -> Unit = {}): JobActions {
     val scope = rememberCoroutineScope()
     val mounting = remember { mutableStateOf<String?>(null) }
     var mountProblem by remember { mutableStateOf<String?>(null) }
-    val store = remember { JobStore.get(context) }
+    val backups = remember { BackupClient.get(context) }
     var showPassword by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<BackupJob?>(null) }
     var restoring by remember { mutableStateOf<BackupJob?>(null) }
@@ -595,12 +553,7 @@ fun rememberJobActions(onMounted: () -> Unit = {}): JobActions {
         if (uri == null) return@rememberLauncherForActivityResult
         runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
             .onFailure { app.fayaz.otgmaster.OtgMasterState.logFailure("backup-grant", "Could not keep access to the chosen folder", it) }
-        val snap = store.snapshots(job.id).maxByOrNull { it.time }
-        if (snap == null) app.fayaz.otgmaster.OtgMasterState.log("Restore \"${job.name}\": no snapshot yet")
-        else {
-            BackupExecutor.start(context, job.id, BackupExecutor.Op.Restore(snap.id, "", uri, "${job.name} ${Format.dateTime(snap.time).replace(':', '.')}", safety = false))
-            BackupPrompts.showProgress(job.id)
-        }
+        backups.restoreLatest(job.id, uri)
     }
     val pickFolderAgain = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         val job = relinking ?: return@rememberLauncherForActivityResult
@@ -608,11 +561,7 @@ fun rememberJobActions(onMounted: () -> Unit = {}): JobActions {
         if (uri == null) return@rememberLauncherForActivityResult
         runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
             .onFailure { app.fayaz.otgmaster.OtgMasterState.logFailure("backup-grant", "Could not keep access to the chosen folder", it) }
-        store.update(job.id) { j ->
-            val end = { e: Endpoint -> e.copy(uri = uri.toString(), info = VolumeInfo.capture(context, uri, withFreeSpace = false)) }
-            if (lostFolderIsTarget(context, j)) j.copy(destination = end(j.destination)) else j.copy(source = end(j.source))
-        }
-        app.fayaz.otgmaster.OtgMasterState.log("Backup \"${job.name}\": folder set to ${VolumeInfo.displayPath(context, uri)}")
+        backups.relink(job.id, uri)
     }
 
     val actions = remember {
@@ -620,7 +569,8 @@ fun rememberJobActions(onMounted: () -> Unit = {}): JobActions {
             restore = { restoring = it; pickRestoreTarget.launch(null) },
             showPassword = { job ->
                 withDeviceUnlock(context, context.getString(R.string.backup_password), onOk = {
-                    showPassword = BackupSecrets(context).password(job.id) ?: ""
+                    // The dialog shows it as text, so a String it has to be; the copy that came over is cleared.
+                    showPassword = backups.password(job.id)?.let { chars -> String(chars).also { chars.fill('\u0000') } } ?: ""
                 }, onRefused = { refusal = it })
             },
             remove = { removing = it },
@@ -629,15 +579,13 @@ fun rememberJobActions(onMounted: () -> Unit = {}): JobActions {
             mount = { job ->
                 mounting.value = job.id
                 scope.launch {
-                    val result = withContext(Dispatchers.IO) { runCatching { BackupMounts.mount(context, job) } }
+                    val result = withContext(Dispatchers.IO) { backups.mount(job.id) }
                     mounting.value = null
-                    result.onSuccess { onMounted() }.onFailure {
-                        OtgMasterState.logFailure("backup-mount", "Could not mount the backup \"${job.name}\"", it)
-                        if (BackupRunner.isDamage(it)) withContext(Dispatchers.IO) {
-                            // The offer to recreate it says what happened.
-                            BackupRunner(context).markCorrupted(job, it.message ?: "the backup is damaged")
-                            JobStore.get(context).job(job.id)?.let { j -> BackupPrompts.corruptionFound(context, j) }
-                        } else mountProblem = context.getString(R.string.backups_mount_failed, job.name, it.message ?: it.javaClass.simpleName)
+                    when (result) {
+                        BackupClient.MountResult.Mounted -> onMounted()
+                        // The engine marked it damaged, and the offer to recreate it says what happened.
+                        BackupClient.MountResult.Damaged -> Unit
+                        is BackupClient.MountResult.Failed -> mountProblem = result.message
                     }
                 }
             },
@@ -687,7 +635,7 @@ fun rememberJobActions(onMounted: () -> Unit = {}): JobActions {
                 }
             },
             confirmButton = { TextButton(onClick = {
-                removeJob(context, job)
+                backups.remove(job.id)
                 removing = null
             }, modifier = Modifier.semantics { contentDescription = "backup_remove_confirm" }) {
                 Text(stringResource(if (job.schedule.isManual) R.string.backup_remove else R.string.backup_delete_job)) } },
@@ -696,20 +644,6 @@ fun rememberJobActions(onMounted: () -> Unit = {}): JobActions {
     }
     entering?.let { job -> EnterPasswordDialog(job) { entering = null } }
     return actions
-}
-
-/** Forgets a job: its notifications, its waiting start, its password, and the folder grants nothing else uses. The backups on the drive stay. */
-private fun removeJob(context: Context, job: BackupJob) {
-    val store = JobStore.get(context)
-    BackupScheduler.forget(context, job.id)
-    store.delete(job.id)
-    BackupSecrets(context).forget(job.id)
-    val stillUsed = store.jobs.value.flatMap { listOf(it.source.uri, it.destination.uri) }.toSet()
-    listOf(job.source.uri, job.destination.uri).distinct().filterNot { it in stillUsed }.forEach { uri ->
-        runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
-            .recoverCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-    }
-    app.fayaz.otgmaster.OtgMasterState.log("Backup \"${job.name}\" removed (the backups on the drive were kept)")
 }
 
 /** A password for a backup this phone has none for, as after moving to a new phone. It has to open the repository before it is saved. */
@@ -735,27 +669,10 @@ private fun EnterPasswordDialog(job: BackupJob, onDismiss: () -> Unit) {
             TextButton(enabled = password.isNotEmpty() && !checking, onClick = {
                 checking = true
                 scope.launch {
-                    val problem = withContext(Dispatchers.IO) {
-                        val dst = Uri.parse(job.destination.uri)
-                        if (!VolumeInfo.isAvailable(context, dst)) return@withContext context.getString(R.string.backups_mount_connect, VolumeInfo.summary(job.destination.info))
-                        runCatching {
-                            val tree = app.fayaz.otgmaster.backup.SubTree(app.fayaz.otgmaster.backup.SafFileTree(context.contentResolver, dst), job.destinationFolder)
-                            if (app.fayaz.otgmaster.backup.restic.ResticRepository.open(app.fayaz.otgmaster.backup.restic.FileTreeBackend(tree), password.toByteArray()) == null)
-                                context.getString(R.string.backups_browse_wrong) else null
-                        }.getOrElse {
-                            app.fayaz.otgmaster.OtgMasterState.logFailure("backup-password", "Could not check the password of \"${job.name}\"", it)
-                            context.getString(R.string.backups_mount_failed, job.name, it.message ?: it.javaClass.simpleName)
-                        }
-                    }
+                    // The engine opens the backup with it, and saves it only if it does.
+                    val problem = withContext(Dispatchers.IO) { BackupClient.get(context).enterPassword(job.id, password.toCharArray()) }
                     checking = false
-                    if (problem != null) {
-                        app.fayaz.otgmaster.OtgMasterState.log("Backup \"${job.name}\": password not saved: $problem")
-                        error = problem
-                    } else {
-                        BackupSecrets(context).setPassword(job.id, password)
-                        app.fayaz.otgmaster.OtgMasterState.log("Backup \"${job.name}\": password saved on this phone")
-                        onDismiss()
-                    }
+                    if (problem != null) error = problem else onDismiss()
                 }
             }, modifier = Modifier.semantics { contentDescription = "backup_enter_password_save" }) { Text(stringResource(R.string.backup_enter_password_save)) }
         },
@@ -765,8 +682,6 @@ private fun EnterPasswordDialog(job: BackupJob, onDismiss: () -> Unit) {
 
 private fun grantLost(context: Context, end: Endpoint): Boolean = end.kind != VolumeInfo.KIND_OTG &&
     context.contentResolver.persistedUriPermissions.none { it.uri.toString() == end.uri }
-
-private fun lostFolderIsTarget(context: Context, job: BackupJob) = grantLost(context, job.destination)
 
 /**
  * Mount for an incremental backup, enabled while the target can be read: the repository is all a
@@ -804,19 +719,14 @@ fun BackupMountButton(job: BackupJob, actions: JobActions) {
 @Composable
 fun JobActionsRow(job: BackupJob, actions: JobActions, runLabel: Int = R.string.backup_run_now) {
     val context = LocalContext.current
-    val store = remember { JobStore.get(context) }
-    val busySet by BackupExecutor.busy.collectAsState()
-    val busy = job.id in busySet
+    val backups = remember { BackupClient.get(context) }
+    val state by backups.state.collectAsState()
+    val busy = job.id in state.busy
     val incremental = job.type == JobType.INCREMENTAL
     fun tag(s: String) = "backup_${s}_${job.name}"
-    fun run(op: BackupExecutor.Op) {
-        BackupExecutor.start(context, job.id, op)
-        BackupPrompts.showProgress(job.id)
-    }
-    // Not on every recomposition: opening the encrypted store and asking for grants are slow,
-    // and these rows redraw each second.
-    val secretsChanged by BackupSecrets.changes.collectAsState()
-    val missingPassword = remember(job.id, incremental, secretsChanged) { incremental && BackupSecrets(context).password(job.id) == null }
+    // The engine works this out when the password store changes, not on each recomposition:
+    // opening the encrypted store is slow, and these rows redraw each second.
+    val missingPassword = job.id in state.missingPassword
     // Keyed on the whole job: choosing the same folder again leaves its URI as it was.
     val folderLost = remember(job) { grantLost(context, job.source) || grantLost(context, job.destination) }
     if (missingPassword) Text(stringResource(R.string.backup_enter_password_hint), style = MaterialTheme.typography.bodySmall,
@@ -828,23 +738,23 @@ fun JobActionsRow(job: BackupJob, actions: JobActions, runLabel: Int = R.string.
     val passwordLabel = stringResource(R.string.backup_show_password)
     val removeLabel = stringResource(if (job.schedule.isManual) R.string.backup_remove else R.string.backup_delete_job)
     val more = buildList {
-        if (!busy) add(DriveAction(tag("verify"), verifyLabel) { run(BackupExecutor.Op.Check(readData = true)) })
+        if (!busy) add(DriveAction(tag("verify"), verifyLabel) { backups.verify(job.id) })
         if (incremental) {
-            if (!busy && store.snapshots(job.id).isNotEmpty()) add(DriveAction(tag("restore"), restoreLabel) { actions.restore(job) })
+            if (!busy && (state.snapshots[job.id]?.count ?: 0) > 0) add(DriveAction(tag("restore"), restoreLabel) { actions.restore(job) })
             add(DriveAction(tag("show_password"), passwordLabel) { actions.showPassword(job) })
         }
         if (!busy) add(DriveAction(tag("remove"), removeLabel) { actions.remove(job) })
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (job.corruptedAt != null) Button(enabled = !busy, onClick = { BackupPrompts.askRecreate(job.id) }, modifier = Modifier.semantics { contentDescription = tag("recreate") }) {
+        if (job.corruptedAt != null) Button(enabled = !busy, onClick = { backups.askRecreate(job.id) }, modifier = Modifier.semantics { contentDescription = tag("recreate") }) {
             Text(stringResource(R.string.backup_recreate)) }
         if (missingPassword) Button(onClick = { actions.enterPassword(job) }, modifier = Modifier.semantics { contentDescription = tag("enter_password") }) {
             Text(stringResource(R.string.backup_enter_password)) }
         if (folderLost) Button(onClick = { actions.chooseFolder(job) }, modifier = Modifier.semantics { contentDescription = tag("choose_folder") }) {
             Text(stringResource(R.string.backup_choose_folder_again)) }
-        Button(enabled = !busy && job.corruptedAt == null, onClick = { run(BackupExecutor.Op.Backup("manual")) }, modifier = Modifier.semantics { contentDescription = tag("run_now") }) {
+        Button(enabled = !busy && job.corruptedAt == null, onClick = { backups.backup(job.id, "manual") }, modifier = Modifier.semantics { contentDescription = tag("run_now") }) {
             Text(stringResource(runLabel)) }
-        if (busy) Button(onClick = { BackupExecutor.cancel(job.id) }, modifier = Modifier.semantics { contentDescription = tag("cancel") }) { Text(stringResource(R.string.cancel)) }
+        if (busy) Button(onClick = { backups.cancel(job.id) }, modifier = Modifier.semantics { contentDescription = tag("cancel") }) { Text(stringResource(R.string.cancel)) }
         BackupMountButton(job, actions)
         if (more.isNotEmpty()) MoreActionsButton(more, tag("more"))
     }
@@ -878,9 +788,10 @@ fun withDeviceUnlock(context: Context, title: String, onOk: () -> Unit, onRefuse
 /** The dialogs a run or a mount can raise by itself. On the main screen, and over Manage backups while that is open. */
 @Composable
 fun BackupPromptHost(onHideProgress: () -> Unit = {}) {
-    val due by BackupPrompts.due.collectAsState()
-    val progress by BackupPrompts.progress.collectAsState()
-    val corrupted by BackupPrompts.corrupted.collectAsState()
+    val state by BackupClient.get(LocalContext.current).state.collectAsState()
+    val due = state.due
+    val progress = state.progress
+    val corrupted = state.corrupted
     due?.let { BackupDueDialog(it) }
     progress?.let { BackupProgressDialog(it, onHideProgress) }
     if (progress == null) corrupted?.let { BackupCorruptedDialog(it) }
@@ -890,22 +801,21 @@ fun BackupPromptHost(onHideProgress: () -> Unit = {}) {
 @Composable
 fun BackupProgressDialog(jobId: String, onHide: () -> Unit) {
     val context = LocalContext.current
-    val store = remember { JobStore.get(context) }
-    val runs by BackupExecutor.runs.collectAsState()
-    val jobs by store.jobs.collectAsState()
-    val run = runs[jobId]
+    val backups = remember { BackupClient.get(context) }
+    val state by backups.state.collectAsState()
+    val run = state.runs[jobId]
     if (run == null) {
-        LaunchedEffect(jobId) { BackupPrompts.showProgress(null) }
+        LaunchedEffect(jobId) { backups.showProgress(null) }
         return
     }
-    val job = jobs.firstOrNull { it.id == jobId }
+    val job = state.job(jobId)
     val corrupted = run.finished && job?.corruptedAt != null
     fun close() {
-        BackupExecutor.clearResult(jobId)
-        BackupPrompts.showProgress(null)
+        backups.clearResult(jobId)
+        backups.showProgress(null)
     }
     fun hide() {
-        BackupPrompts.showProgress(null)
+        backups.showProgress(null)
         onHide()
     }
     AlertDialog(
@@ -934,7 +844,7 @@ fun BackupProgressDialog(jobId: String, onHide: () -> Unit) {
         },
         confirmButton = {
             when {
-                corrupted -> TextButton(onClick = { close(); BackupPrompts.askRecreate(jobId) }, modifier = Modifier.semantics { contentDescription = "backup_progress_recreate" }) {
+                corrupted -> TextButton(onClick = { close(); backups.askRecreate(jobId) }, modifier = Modifier.semantics { contentDescription = "backup_progress_recreate" }) {
                     Text(stringResource(R.string.backup_recreate)) }
                 run.finished -> TextButton(onClick = ::close, modifier = Modifier.semantics { contentDescription = "backup_progress_close" }) { Text(stringResource(R.string.close)) }
                 else -> TextButton(onClick = ::hide, modifier = Modifier.semantics { contentDescription = "backup_progress_hide" }) { Text(stringResource(R.string.backup_progress_hide)) }
@@ -943,7 +853,7 @@ fun BackupProgressDialog(jobId: String, onHide: () -> Unit) {
         dismissButton = {
             when {
                 corrupted -> TextButton(onClick = ::close, modifier = Modifier.semantics { contentDescription = "backup_progress_close" }) { Text(stringResource(R.string.close)) }
-                !run.finished -> TextButton(onClick = { BackupExecutor.cancel(jobId) }, modifier = Modifier.semantics { contentDescription = "backup_progress_cancel" }) {
+                !run.finished -> TextButton(onClick = { backups.cancel(jobId) }, modifier = Modifier.semantics { contentDescription = "backup_progress_cancel" }) {
                     Text(stringResource(R.string.cancel)) }
             }
         },
@@ -957,9 +867,10 @@ fun BackupProgressDialog(jobId: String, onHide: () -> Unit) {
 @Composable
 fun BackupDueBell() {
     val context = LocalContext.current
-    val store = remember { JobStore.get(context) }
-    val jobs by store.jobs.collectAsState()
-    val busy by BackupExecutor.busy.collectAsState()
+    val backups = remember { BackupClient.get(context) }
+    val state by backups.state.collectAsState()
+    val jobs = state.jobs
+    val busy = state.busy
     // Coming due changes nothing in the store, so the time has to move the list along.
     val now by produceState(System.currentTimeMillis()) {
         while (true) {
@@ -990,7 +901,7 @@ fun BackupDueBell() {
                     },
                     onClick = {
                         open = false
-                        BackupPrompts.ask(BackupPrompts.Due(drive, listOf(job.id)))
+                        backups.askDue(BackupPrompts.Due(drive, listOf(job.id)))
                     },
                     modifier = Modifier.semantics { contentDescription = "backup_due_item_${job.name}" },
                 )
@@ -1004,20 +915,21 @@ fun BackupDueBell() {
 @Composable
 fun BackupDueDialog(due: BackupPrompts.Due) {
     val context = LocalContext.current
-    val store = remember { JobStore.get(context) }
-    val jobs = due.jobIds.mapNotNull(store::job)
+    val backups = remember { BackupClient.get(context) }
+    val state by backups.state.collectAsState()
+    val jobs = due.jobIds.mapNotNull(state::job)
     val reachable = rememberReachableJobs(jobs)
     var choosingLater by remember(due) { mutableStateOf(due.laterFirst) }
     val ready = jobs.filter { reachable?.contains(it.id) == true }
     AlertDialog(
-        onDismissRequest = { BackupPrompts.answered() },
+        onDismissRequest = { backups.answered() },
         title = { Text(stringResource(R.string.backup_due_title, due.driveName), modifier = Modifier.semantics { contentDescription = "backup_due_title" }) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 jobs.forEach { job ->
                     Text(job.name, style = MaterialTheme.typography.titleSmall)
                     if (reachable != null && job.id !in reachable) Text(
-                        stringResource(R.string.backup_due_missing_end, BackupScheduler.missingEnds(context, job)),
+                        stringResource(R.string.backup_due_missing_end, missingEnds(backups, job.id, reachable)),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.semantics { contentDescription = "backup_due_missing_${job.name}" })
                 }
@@ -1026,8 +938,8 @@ fun BackupDueDialog(due: BackupPrompts.Due) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         BackupDelays.CHOICES_MINUTES.forEach { m ->
                             OutlinedButton(enabled = ready.isNotEmpty(), onClick = {
-                                ready.forEach { BackupDelays.schedule(context, it.id, m) }
-                                BackupPrompts.answered()
+                                backups.delay(ready.map { it.id }, m)
+                                backups.answered()
                             }, modifier = Modifier.semantics { contentDescription = "backup_later_$m" }) {
                                 Text(stringResource(R.string.backup_later_minutes, m)) }
                         }
@@ -1037,9 +949,9 @@ fun BackupDueDialog(due: BackupPrompts.Due) {
         },
         confirmButton = {
             if (!choosingLater) TextButton(enabled = ready.isNotEmpty(), onClick = {
-                ready.forEach { BackupExecutor.start(context, it.id, BackupExecutor.Op.Backup("manual")) }
-                BackupPrompts.answered()
-                ready.firstOrNull()?.let { BackupPrompts.showProgress(it.id) }
+                ready.forEach { backups.backup(it.id, "manual", show = false) }
+                backups.answered()
+                ready.firstOrNull()?.let { backups.showProgress(it.id) }
             }, modifier = Modifier.semantics { contentDescription = "backup_due_start" }) { Text(stringResource(R.string.backup_due_start)) }
         },
         dismissButton = {
@@ -1047,8 +959,8 @@ fun BackupDueDialog(due: BackupPrompts.Due) {
                 if (!choosingLater) TextButton(enabled = ready.isNotEmpty(), onClick = { choosingLater = true }, modifier = Modifier.semantics { contentDescription = "backup_due_later" }) {
                     Text(stringResource(R.string.backup_due_later)) }
                 TextButton(onClick = {
-                    jobs.forEach { BackupScheduler.snooze(context, it.id) }
-                    BackupPrompts.answered()
+                    backups.snooze(jobs.map { it.id })
+                    backups.answered()
                 }, modifier = Modifier.semantics { contentDescription = "backup_due_not_now" }) { Text(stringResource(R.string.backup_due_not_now)) }
             }
         },
@@ -1059,38 +971,52 @@ fun BackupDueDialog(due: BackupPrompts.Due) {
 @Composable
 fun BackupCorruptedDialog(jobId: String) {
     val context = LocalContext.current
-    val store = remember { JobStore.get(context) }
-    val jobs by store.jobs.collectAsState()
-    val job = jobs.firstOrNull { it.id == jobId }
+    val backups = remember { BackupClient.get(context) }
+    val state by backups.state.collectAsState()
+    val job = state.job(jobId)
     if (job == null || job.corruptedAt == null) {
-        LaunchedEffect(jobId) { BackupPrompts.askRecreate(null) }
+        LaunchedEffect(jobId) { backups.askRecreate(null) }
         return
     }
     val reachable = rememberReachableJobs(listOf(job))
     AlertDialog(
-        onDismissRequest = { BackupPrompts.askRecreate(null) },
+        onDismissRequest = { backups.askRecreate(null) },
         title = { Text(stringResource(R.string.backup_corrupted_title, job.name), modifier = Modifier.semantics { contentDescription = "backup_corrupted_title" }) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 job.corruptedReason?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 Text(stringResource(R.string.backup_corrupted_text))
                 if (reachable != null && job.id !in reachable) Text(
-                    stringResource(R.string.backup_corrupted_connect, BackupScheduler.missingEnds(context, job)),
+                    stringResource(R.string.backup_corrupted_connect, missingEnds(backups, job.id, reachable)),
                     color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { contentDescription = "backup_corrupted_connect" })
             }
         },
         confirmButton = {
             TextButton(enabled = reachable?.contains(job.id) == true, onClick = {
-                BackupPrompts.askRecreate(null)
-                BackupExecutor.start(context, job.id, BackupExecutor.Op.Recreate)
-                BackupPrompts.showProgress(job.id)
+                backups.askRecreate(null)
+                backups.recreate(job.id)
             }, modifier = Modifier.semantics { contentDescription = "backup_recreate_confirm" }) { Text(stringResource(R.string.backup_recreate)) }
         },
         dismissButton = {
-            TextButton(onClick = { BackupPrompts.askRecreate(null) }, modifier = Modifier.semantics { contentDescription = "backup_recreate_not_now" }) {
+            TextButton(onClick = { backups.askRecreate(null) }, modifier = Modifier.semantics { contentDescription = "backup_recreate_not_now" }) {
                 Text(stringResource(R.string.backup_due_not_now)) }
         },
     )
+}
+
+/** What a job is missing, worked out by the engine. Reads the providers, so off the main thread. */
+@Composable
+private fun missingEnds(backups: BackupClient, jobId: String, reachable: Set<String>?): String {
+    // Asked again each time the reachable set is, so it follows a drive coming or going.
+    val text by produceState("", jobId, reachable) { value = withContext(Dispatchers.IO) { backups.missingEnds(jobId) } }
+    return text
+}
+
+/** How many snapshots a job has, and when the newest was taken. */
+@Composable
+fun SnapshotsLine(snapshots: app.fayaz.otgmaster.engine.BackupDoor.Snapshots?) {
+    val time = snapshots?.latestTime ?: return
+    if (snapshots.count > 0) Text(stringResource(R.string.backup_snapshots, snapshots.count, Format.dateTime(time)), style = MaterialTheme.typography.bodySmall)
 }
 
 private fun copy(context: Context, text: String) {
