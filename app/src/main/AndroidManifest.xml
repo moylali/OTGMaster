@@ -73,6 +73,13 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
+        <!-- The engine's door for the screens (Milestone 2b step 2, slice 4): copies of its state
+             and its commands through call(). Not exported; only this app's processes use it. -->
+        <provider
+            android:name=".engine.OtgEngineProvider"
+            android:authorities="${applicationId}.engine"
+            android:exported="false" />
+
         <provider
             android:name=".provider.VeraCryptDocumentProvider"
             android:authorities="${applicationId}.documents"
