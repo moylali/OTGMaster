@@ -687,7 +687,9 @@ class MainActivity : AppCompatActivity() {
                     val unlocking by unlockingPartitions.collectAsState()
                     OtgMasterApp(
                         unlockingPartitions = unlocking,
-                        deviceCandidates = remember(_deviceCandidates.value) { _deviceCandidates.value.map { app.fayaz.otgmaster.engine.DeviceSnapshot.of(it) } },
+                        // Through the engine's door (slice 4b); the engine's list is the key, so the form
+                        // reads it again whenever it changes.
+                        deviceCandidates = remember(_deviceCandidates.value) { engine.devices() },
                         mountedDrives = mountedDrivesState.value,
                         logs = logsState,
                         themeMode = themeMode,

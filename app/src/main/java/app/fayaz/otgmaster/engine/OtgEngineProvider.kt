@@ -39,6 +39,8 @@ class OtgEngineProvider : ContentProvider() {
         when (method) {
             M_DRIVES -> out.putString(K_DRIVES,
                 SnapshotJson.drives(OtgMasterState.mountedDrives.toList().map { DriveSnapshot.of(it) }))
+            M_DEVICES -> out.putString(K_DEVICES,
+                SnapshotJson.devices(MountCoordinator.deviceCandidates.value.map { DeviceSnapshot.of(it) }))
             else -> throw IllegalArgumentException("unknown method $method")
         }
         return out
@@ -56,6 +58,8 @@ class OtgEngineProvider : ContentProvider() {
         fun stateUri(ctx: Context): Uri = Uri.parse("content://${authority(ctx)}/state")
         const val M_DRIVES = "drives"
         const val K_DRIVES = "drives"
+        const val M_DEVICES = "devices"
+        const val K_DEVICES = "devices"
     }
 }
 
@@ -74,4 +78,8 @@ class OtgEngineClient(context: Context) {
     /** The mounted drives, in mount order. */
     fun drives(): List<DriveSnapshot> =
         call(OtgEngineProvider.M_DRIVES).getString(OtgEngineProvider.K_DRIVES)?.let(SnapshotJson::drives).orEmpty()
+
+    /** The drives the unlock form offers, with the partitions each can unlock. */
+    fun devices(): List<DeviceSnapshot> =
+        call(OtgEngineProvider.M_DEVICES).getString(OtgEngineProvider.K_DEVICES)?.let(SnapshotJson::devices).orEmpty()
 }
