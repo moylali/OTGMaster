@@ -85,16 +85,16 @@ object MountCoordinator {
     val plainMountsInFlight: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /**
-     * Forgets what a screen's own coroutines tracked: unlocks in flight. Those run in the
-     * activity's scope and are cancelled with it, so a new screen starts from none, as it did
-     * when this state was the activity's. Re-offers (slice 3c), probes and plain and MTP mounts
-     * (slice 4f) run in the process scope and clear their own flags, as Unmounts and Ejects do,
-     * so they are kept. Candidates held behind the old screen's
+     * Resets what was the previous screen's own when a new one takes over. Unlocks in flight are
+     * kept: each removes its partition when it ends, however it ends ([unlockForScreen]), and a
+     * mount request's run in the engine with no screen at all (slice 4i); emptying the set let a
+     * second unlock of a partition start while the first still ran. Re-offers (slice 3c), probes
+     * and plain and MTP mounts (slice 4f) run in the process scope and clear their own flags, as
+     * Unmounts and Ejects do, so they are kept too. Candidates held behind the old screen's
      * auto-mount prompt go back to the form: that prompt is gone, and clearing them left their
      * drive open but offered nowhere.
      */
     fun forgetScreenWork() {
-        unlockingPartitions.value = emptySet()
         restoreDeferred()
         lastNoDeviceHints = null
         // Auto mount's state, as each screen had its own (slice 3d): a relaunch tries again, and
@@ -107,6 +107,44 @@ object MountCoordinator {
         usbWaitSince = 0L
         usbWaitJob?.cancel()
         usbWaitJob = null
+    }
+
+    /**
+     * Closes the USB connections nothing is using: none of their partitions is mounted or being
+     * unlocked, and no mount request has unlocks still to start. A new screen calls it as it takes
+     * over, and the last one as it goes, so a relaunch probes those drives afresh (which is what
+     * runs auto mount after one). Main thread.
+     *
+     * Mounted drives were always kept. refreshDevices has carried that guard since 4458c6d, but
+     * onDestroy did not, and closing everything killed a live mount whenever the activity was
+     * destroyed: on a Huawei P20 Lite (Android 9) opening the on-device benchmark backgrounded
+     * this activity, Android destroyed it, and the running benchmark failed every read with "USB
+     * block device is closed". Unlocks in flight are kept too since the engine answers the mount
+     * request with no screen (slice 4i): opening the app while a request's ten unlocks waited
+     * closed their connection, and all ten failed the same way (OnePlus 7, Drive 4, 2026-11-28).
+     *
+     * Leaving a connection open is the lesser problem: the drive stays usable and the OS
+     * reclaims it when the process ends. Closing it takes the volume down under whoever reads.
+     */
+    fun releaseIdleConnections() {
+        if (OtgMasterState.unlocksInFlight.get() > 0) return
+        val unlocking = unlockingPartitions.value
+        val inUse = OtgMasterState.mountedDrives.mapNotNull { it.sourceDeviceName }.toSet()
+        val releasable = synchronized(openedDevices) {
+            openedDevices.filterKeys { key -> key !in inUse && unlocking.none { it.startsWith("$key@") } }
+        }
+        releasable.forEach { (key, device) ->
+            device.close()
+            openedDevices.remove(key)
+        }
+        // Their candidates would stay listed over a closed connection, so they go with it.
+        if (releasable.isNotEmpty()) {
+            deviceCandidates.value = deviceCandidates.value.filterNot { it.deviceName in releasable.keys }
+            releasable.keys.forEach { deferredCandidates.remove(it) }
+        }
+        if (openedDevices.isNotEmpty()) {
+            android.util.Log.i("OTGMaster", "kept ${openedDevices.size} USB connection(s) open for drives in use")
+        }
     }
 
     // ── The USB access setting's gate (2b step 2, slice 3e) ──────────────────────────────────
@@ -1555,17 +1593,19 @@ object MountCoordinator {
         val candidate = r.candidate
         val deviceName = r.deviceName
         val partition = unlockKey(deviceName, candidate.slotKey)
-        val started = withContext(Dispatchers.Main) {
-            if (partition in unlockingPartitions.value) {
-                log(appContext.getString(R.string.log_unlock_already_running, candidate.label))
-                false
-            } else {
-                unlockingPartitions.value = unlockingPartitions.value + partition
-                true
-            }
-        }
-        if (!started) return ScreenUnlockResult.NotMounted
+        // Set inside the try, so the finally removes it whichever way this ends: a cancellation
+        // as the check returns used to leave it set, which only the next screen's reset cleared.
+        var claimed = false
         try {
+            withContext(Dispatchers.Main) {
+                if (partition in unlockingPartitions.value) {
+                    log(appContext.getString(R.string.log_unlock_already_running, candidate.label))
+                } else {
+                    unlockingPartitions.value = unlockingPartitions.value + partition
+                    claimed = true
+                }
+            }
+            if (!claimed) return ScreenUnlockResult.NotMounted
             val device = openedDevices[deviceName]
             android.util.Log.i("OTGMaster", "attemptUnlock ${candidate.label} @${candidate.startBlock} via " +
                 (device?.let { Integer.toHexString(System.identityHashCode(it)) } ?: "null"))
@@ -1600,7 +1640,7 @@ object MountCoordinator {
                 }
             }
         } finally {
-            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+            if (claimed) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
                 unlockingPartitions.value = unlockingPartitions.value - partition
             }
         }

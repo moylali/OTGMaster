@@ -845,39 +845,8 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    /**
-     * Closes USB connections this activity opened, except any a mounted drive is
-     * still using.
-     *
-     * refreshDevices has carried this guard since 4458c6d — "never touch a device a
-     * mounted drive is using" — but onDestroy did not, and closed everything. That
-     * kills a live mount whenever the activity is destroyed: a configuration change,
-     * or memory pressure while another screen is in front. Observed on a Huawei P20
-     * Lite (Android 9), where opening the on-device benchmark backgrounded this
-     * activity, Android destroyed it, and the running benchmark then failed every
-     * read with "USB block device is closed".
-     *
-     * Leaving a connection open when the activity dies is the lesser problem: the
-     * drive stays usable, MountedDrive still holds it, and the OS reclaims it when the
-     * process ends. Closing it takes the volume down under whoever is reading.
-     */
-    private fun closeOpenedDevices() {
-        val inUse = OtgMasterState.mountedDrives.mapNotNull { it.sourceDeviceName }.toSet()
-        val releasable = openedDevices.filterKeys { it !in inUse }
-        releasable.forEach { (key, device) ->
-            device.close()
-            openedDevices.remove(key)
-        }
-        // Their candidates went with the instance before; now they would stay listed over a closed
-        // connection, so they go with it.
-        if (releasable.isNotEmpty()) {
-            _deviceCandidates.value = _deviceCandidates.value.filterNot { it.deviceName in releasable.keys }
-            releasable.keys.forEach { deferredCandidates.remove(it) }
-        }
-        if (openedDevices.isNotEmpty()) {
-            Log.i(TAG, "kept ${openedDevices.size} USB connection(s) open for mounted drives")
-        }
-    }
+    /** Releases the connections nothing uses; the engine decides which (see [MountCoordinator.releaseIdleConnections]). */
+    private fun closeOpenedDevices() = app.fayaz.otgmaster.engine.MountCoordinator.releaseIdleConnections()
 
     /** Key for a partition: the same device key + start block saved credentials use. */
     private fun partitionKey(deviceKey: String, startBlock: Long) = "$deviceKey@$startBlock"
