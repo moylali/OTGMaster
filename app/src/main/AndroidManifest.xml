@@ -24,8 +24,13 @@
              out in place instead of recreating the activity, which threw away whatever screen
              was open — a half-filled Format or Encrypt form went back to the main screen.
              The layout reads its window size from BoxWithConstraints, so it still adapts. -->
+        <!-- The screens run in ":ui" (2b step 2, slice 6). The engine (the provider, the services,
+             the receivers, the drives) stays in the default process and the screens reach it only
+             through OtgEngineProvider's door, so a screen crash or a new screen leaves the mounted
+             drives alone. EngineHoldService keeps the engine ranked with the screen. -->
         <activity
             android:name=".MainActivity"
+            android:process=":ui"
             android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:launchMode="singleTop">
@@ -58,15 +63,21 @@
 
         <activity
             android:name=".ui.BackupsActivity"
+            android:process=":ui"
             android:label="@string/backups_manage_title"
             android:exported="false"
             android:parentActivityName=".MainActivity" />
 
         <activity
             android:name=".feedback.FeedbackActivity"
+            android:process=":ui"
             android:label="@string/feedback_title"
             android:exported="false"
             android:parentActivityName=".MainActivity" />
+
+        <service
+            android:name=".engine.EngineHoldService"
+            android:exported="false" />
 
         <service
             android:name=".MountedDriveService"

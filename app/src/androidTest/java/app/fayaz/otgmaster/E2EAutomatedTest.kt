@@ -1170,6 +1170,24 @@ class E2EAutomatedTest {
     // needs a test clock. backup_delayed_start also waits out a real 5 minutes.
 
     private val bkContext: Context get() = ApplicationProvider.getApplicationContext()
+
+    /**
+     * A setting the screens own, as the preferences file holds it. The screens run in ":ui" (2b
+     * step 2, slice 6) and save their settings there with apply(), so this process's cached copy
+     * never sees the change and the file catches up a moment later. Re-reads the file
+     * (MODE_MULTI_PROCESS reloads a changed file on each getSharedPreferences) until [read] gives
+     * [expected] or [timeoutMs] passes, and returns the last value read. The engine's settings
+     * (auto mount, read-only) are written in this process, so they need none of this.
+     */
+    @Suppress("DEPRECATION")
+    private fun <T> screenPref(expected: T, timeoutMs: Long = 5_000, read: (android.content.SharedPreferences) -> T): T {
+        val end = android.os.SystemClock.elapsedRealtime() + timeoutMs
+        while (true) {
+            val v = read(bkContext.getSharedPreferences("otgmaster_prefs", Context.MODE_MULTI_PROCESS))
+            if (v == expected || android.os.SystemClock.elapsedRealtime() >= end) return v
+            android.os.SystemClock.sleep(200)
+        }
+    }
     private val bkStore: JobStore get() = JobStore.get(bkContext)
     /** Through a real shell: executeShellCommand has no quoting or redirects, and fails silently. */
     private fun bkShell(cmd: String): String {
@@ -2407,7 +2425,7 @@ class E2EAutomatedTest {
         assertNotNull("no dialog offering to enable backups", device.wait(Until.findObject(By.desc("backups_enable_confirm")), timeout))
         assertTrue(clickByDesc("backups_enable_cancel"))
         assertTrue("Cancel left the dialog up", device.wait(Until.gone(By.desc("backups_enable_confirm")), timeout))
-        assertTrue("Cancel enabled backups", prefs.getBoolean("backups_hidden", false))
+        assertTrue("Cancel enabled backups", screenPref(true) { it.getBoolean("backups_hidden", false) })
         assertNull("Cancel went on to the backup form", device.findObject(By.desc("backup_name")))
 
         bkDriveAction("backup_action")!!.click()
@@ -2415,7 +2433,7 @@ class E2EAutomatedTest {
         val form = device.wait(Until.findObject(By.desc("backup_name")), timeout)
         if (form == null) captureScreen("no_backup_form_after_enable")
         assertNotNull("Enable did not go on to the backup form", form)
-        assertFalse("Enable did not change the setting", prefs.getBoolean("backups_hidden", false))
+        assertFalse("Enable did not change the setting", screenPref(false) { it.getBoolean("backups_hidden", false) })
         device.pressBack()
         assertTrue("Back left the backup form up", device.wait(Until.gone(By.desc("backup_name")), timeout))
 
@@ -2498,7 +2516,7 @@ class E2EAutomatedTest {
         assertNotNull("Disable backups opened no dialog", device.wait(Until.findObject(By.desc("settings_dialog_backups")), timeout))
         assertTrue(clickByDesc("settings_backups_switch"))
         android.os.SystemClock.sleep(500)
-        assertEquals("the switch did not change the setting", disabled, prefs.getBoolean("backups_hidden", false))
+        assertEquals("the switch did not change the setting", disabled, screenPref(disabled) { it.getBoolean("backups_hidden", false) })
         assertTrue(clickByDesc("settings_dialog_close"))
         assertTrue("Close left the dialog up", device.wait(Until.gone(By.desc("settings_dialog_backups")), timeout))
         device.findObject(By.desc(bkContext.getString(R.string.cd_close_settings))).click()
@@ -4029,7 +4047,7 @@ class E2EAutomatedTest {
         assertNotNull("USB access opened no dialog", device.wait(Until.findObject(By.desc("settings_dialog_usb_access")), timeout))
         assertTrue(clickByDesc("usb_access_$value"))
         android.os.SystemClock.sleep(500)
-        assertEquals("the option did not change the setting", value, prefs.getString("usb_access_mode", null))
+        assertEquals("the option did not change the setting", value, screenPref(value) { it.getString("usb_access_mode", null) })
         assertTrue(clickByDesc("settings_dialog_close"))
         assertTrue("Close left the dialog up", device.wait(Until.gone(By.desc("settings_dialog_usb_access")), timeout))
         device.findObject(By.desc(bkContext.getString(R.string.cd_close_settings))).click()
@@ -4283,7 +4301,7 @@ class E2EAutomatedTest {
                 val icon = device.findObject(By.descStartsWith("Mounted:"))
                 assertNotNull("no Drives icon", icon)
                 assertTrue("the hint is not below the Drives icon", hint!!.visibleBounds.top >= icon!!.visibleBounds.bottom)
-                assertTrue("it was not remembered as shown", prefs.getBoolean(MainActivity.PREF_SLIDER_HINT_SEEN, false))
+                assertTrue("it was not remembered as shown", screenPref(true) { it.getBoolean(MainActivity.PREF_SLIDER_HINT_SEEN, false) })
                 hint.click()
                 assertTrue("a tap did not dismiss the hint", device.wait(Until.gone(By.desc("slider_hint")), timeout))
                 // The first-close hint is once only: open and close the slider again.
@@ -4338,7 +4356,7 @@ class E2EAutomatedTest {
                 assertTrue("the hint went at once, before showing the tick", stillUp)
                 assertNotNull("no tick in the box after Don't show again", ticked)
                 assertTrue("Don't show again left the hint up", device.wait(Until.gone(By.desc("slider_hint")), timeout))
-                assertTrue("Don't show again was not saved", prefs.getBoolean(MainActivity.PREF_SLIDER_HINT_OFF, false))
+                assertTrue("Don't show again was not saved", screenPref(true) { it.getBoolean(MainActivity.PREF_SLIDER_HINT_OFF, false) })
                 InstrumentationRegistry.getInstrumentation().targetContext.startActivity(mainActivityIntent()
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
                 assertTrue(device.wait(Until.hasObject(By.pkg("app.fayaz.otgmaster").depth(0)), timeout))
@@ -4553,7 +4571,7 @@ class E2EAutomatedTest {
             }
             "usb_mode_always" -> {
                 val prefs = bkContext.getSharedPreferences("otgmaster_prefs", Context.MODE_PRIVATE)
-                assertNull("the default is saved before anyone chose", prefs.getString("usb_access_mode", null))
+                assertNull("the default is saved before anyone chose", screenPref(null) { it.getString("usb_access_mode", null) })
                 assertNotNull("the default did not open the drive by itself", device.wait(Until.findObject(By.desc("password_input")), 30_000L))
                 usbPickInSettings("manual")
                 usbPickInSettings("wait")
