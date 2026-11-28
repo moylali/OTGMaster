@@ -80,6 +80,8 @@ class OtgEngineProvider : ContentProvider() {
             M_DETACH_SCREEN -> onMain { ScreenRelay.detach(arg!!) }
             M_SCREEN_RESUMED -> ScreenRelay.setResumed(arg!!, extras?.getBoolean(K_RESUMED) == true)
             M_SCREEN_EVENTS -> out.putString(K_EVENTS, ScreenEvent.encode(ScreenRelay.take(arg!!)))
+            M_LOG -> OtgMasterState.log(arg!!)
+            M_CLEAR_LOG -> OtgMasterState.clearLogHistory()
             else -> throw IllegalArgumentException("unknown method $method")
         }
         return out
@@ -228,6 +230,7 @@ class OtgEngineProvider : ContentProvider() {
         const val M_ATTACH_SCREEN = "attachScreen"; const val M_DETACH_SCREEN = "detachScreen"
         const val M_SCREEN_RESUMED = "screenResumed"; const val M_SCREEN_EVENTS = "screenEvents"
         const val K_RESUMED = "resumed"; const val K_EVENTS = "events"
+        const val M_LOG = "log"; const val M_CLEAR_LOG = "clearLog"
         const val K_FILESYSTEM = "filesystem"; const val K_LABEL = "label"; const val K_FULL = "full"; const val K_TYPE = "type"
     }
 }
@@ -303,6 +306,12 @@ class OtgEngineClient(context: Context) {
     /** The engine's events for the screen named [token] since it last asked, oldest first. */
     fun screenEvents(token: String): List<ScreenEvent> =
         call(OtgEngineProvider.M_SCREEN_EVENTS, token).getString(OtgEngineProvider.K_EVENTS)?.let(ScreenEvent::decode).orEmpty()
+
+    /** A line for the log: recorded for Report issue, and back to the live screen's pane as an event. */
+    fun log(line: String) { call(OtgEngineProvider.M_LOG, line) }
+
+    /** Clear in the log pane: the report's history goes too. */
+    fun clearLog() { call(OtgEngineProvider.M_CLEAR_LOG) }
 
     /** Replays drive [driveId]'s ext4 journal; false when it is gone or not ext4. */
     fun repairJournal(driveId: String): Boolean = call(OtgEngineProvider.M_REPAIR_JOURNAL, driveId).getBoolean(OtgEngineProvider.K_RESULT)

@@ -21,6 +21,7 @@ class ScreenEventTest {
             ScreenEvent.DrivesMounted(listOf("75ae54f70f", "b"), listOf("PNY")),
             ScreenEvent.DrivesMounted(listOf("mtp1"), emptyList()),
             ScreenEvent.AutoMount(listOf(device)),
+            ScreenEvent.Log("12:00:01 Unlocked. Detecting filesystem…"),
             ScreenEvent.Toast("Mount failed: x", false),
         )
         assertEquals(events, ScreenEvent.decode(ScreenEvent.encode(events)))
