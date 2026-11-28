@@ -116,49 +116,11 @@ data class UsbDeviceCandidate(
 class MainActivity : AppCompatActivity() {
     // Provider for USB device handling (real implementation)
     private lateinit var usbDeviceProvider: app.fayaz.otgmaster.usb.UsbDeviceProvider
-    // Keyed by UsbDevice.deviceName. Kept open (not closed) while listed here, since the
-    // user may switch the dropdown selection before deciding which one to unlock.
-    private val openedDevices get() = app.fayaz.otgmaster.engine.MountCoordinator.openedDevices
 
-    /**
-     * Serialises volume unlocks across partitions.
-     *
-     * Every partition of a drive shares one USB mass-storage device with a
-     * single command pipe.  Auto-mount fires attemptUnlock() per candidate and
-     * each one launches on Dispatchers.IO, so a four-partition drive had four
-     * unlocks reading the same device at once: on a Pixel 10 Pro XL the
-     * transport collapsed with "Could not read from device, result == -1" and
-     * "MAX_RECOVERY_ATTEMPTS Exceeded", two partitions never mounted, and the
-     * retry storm ran long enough to starve the next unmount.  Reads are
-     * already serialised inside LibaumsRawBlockDevice; this keeps whole unlock
-     * sequences from interleaving, which is what the device could not take.
-     */
-    private val deviceMutex get() = OtgMasterState.deviceMutex
 
     /** Drive id whose journal-repair dialog is up, or null. */
     private val journalRepairPrompt = mutableStateOf<String?>(null)
-    /** Bumped after each repair, so cards re-read a volume's read-only state. */
 
-    /**
-     * In-flight unmounts per USB device, so the shared connection is closed by
-     * the last one rather than the first.
-     *
-     * unmountDrive() calls OtgMasterState.removeDrive() synchronously and does
-     * the device work in a coroutine, so unmounting every partition at once
-     * empties mountedDrives before any coroutine runs.  The first to reach the
-     * "am I the last partition?" test then saw an empty list, closed the USB
-     * connection, and the partitions still flushing metadata behind it failed
-     * with "MAX_RECOVERY_ATTEMPTS Exceeded" — which is what stopped a
-     * four-partition drive from ever surviving a remount.
-     */
-    private val pendingUnmounts get() = app.fayaz.otgmaster.engine.MountCoordinator.pendingUnmounts
-    private val _deviceCandidates get() = app.fayaz.otgmaster.engine.MountCoordinator.deviceCandidates
-    // Guards against overlapping probes (e.g. from rapid repeated ATTACHED broadcasts on a
-    // flaky connection) racing to open/add the same device twice. Touched only on the UI
-    // thread, so no synchronization is needed.
-    private var isProbingDevices: Boolean
-        get() = app.fayaz.otgmaster.engine.MountCoordinator.isProbingDevices
-        set(v) { app.fayaz.otgmaster.engine.MountCoordinator.isProbingDevices = v }
 
     // For Compose state hoisting
     private val mountedDrivesState = mutableStateOf<List<app.fayaz.otgmaster.engine.DriveSnapshot>>(emptyList())
@@ -166,13 +128,8 @@ class MainActivity : AppCompatActivity() {
     private val toastState = mutableStateOf<Pair<String, Boolean>?>(null) // message to isSuccess
     private val newlyMountedDriveIds = mutableStateOf<Set<String>>(emptySet())
 
-    /**
-     * Partitions with an unlock started and not finished, by [unlockKey], whichever path started
-     * it. Auto mount puts the candidates back on the form while it unlocks them, so the form
-     * offered Unlock & mount for a partition already being unlocked, and the second unlock
-     * waited on deviceMutex and mounted it again: two filesystems over one volume.
-     */
-    private val unlockingPartitions get() = app.fayaz.otgmaster.engine.MountCoordinator.unlockingPartitions
+    /** What else the screen watches of the engine (5c): unlocking, the hint, operations, waits, disconnects. */
+    private val screen by lazy { app.fayaz.otgmaster.engine.ScreenStateClient.get(this) }
     /** A Scan tap found no USB drive, so the "no drives" message offers its help link. */
     private val scanFoundNoDrive = mutableStateOf(false)
     private val pendingToastMountNames = mutableListOf<String>()
@@ -226,39 +183,18 @@ class MainActivity : AppCompatActivity() {
     private val hiddenProtectionActive = mutableStateOf(false)
     /** The volume whose hidden area a write just tried to reach, while its warning is up. */
     private val hiddenProtectionTriggered = mutableStateOf<String?>(null)
-    // Auto mount's state lives in the engine (2b step 2, slice 3d).
-    private val manuallyUnmountedDevices get() = app.fayaz.otgmaster.engine.MountCoordinator.manuallyUnmountedDevices
     private var isAutoMountPromptShowing = false
 
     // ── USB access and Eject ──────────────────────────────────────────────────
     private val usbAccessMode = mutableStateOf(app.fayaz.otgmaster.usb.UsbAccessMode.ALWAYS)
-    /** Why an attached drive is not being opened, as a string resource; null if it is. */
-    private val usbHint get() = app.fayaz.otgmaster.engine.MountCoordinator.usbHint
     private val usbScanWarning = mutableStateOf(false)
-    private var usbWaitSince: Long
-        get() = app.fayaz.otgmaster.engine.MountCoordinator.usbWaitSince
-        set(v) { app.fayaz.otgmaster.engine.MountCoordinator.usbWaitSince = v }
     /** A drive whose Eject would take other partitions with it, while that is asked. */
     private val ejectConfirm = mutableStateOf<app.fayaz.otgmaster.engine.DriveSnapshot?>(null)
     /** The device whose "transfer in progress" dialog is up. */
     private val ejectBusyDialog = mutableStateOf<String?>(null)
     /** The partition whose "transfer in progress" dialog is up, for Unmount. */
     private val unmountBusyDialog = mutableStateOf<String?>(null)
-    private val ejectsInFlight get() = app.fayaz.otgmaster.engine.MountCoordinator.ejectsInFlight
 
-    /**
-     * Candidates withheld from the unlock form while an auto-mount prompt is pending.
-     *
-     * The deferral only exists to stop the form flashing behind the biometric prompt,
-     * but it made the form's appearance depend on that prompt always resolving. When
-     * it did not — a stuck [isAutoMountPromptShowing], or the prompt dismissed by the
-     * screen locking without a callback — the candidates were dropped and the form
-     * never appeared. Scanning again did not help, because the device was already in
-     * [openedDevices] and so got filtered out of the next probe, leaving no way back
-     * short of restarting the app. Holding them here means every exit path, plus
-     * onResume, can put them back.
-     */
-    private val deferredCandidates get() = app.fayaz.otgmaster.engine.MountCoordinator.deferredCandidates
     private val sessionPlaintextCreds get() = app.fayaz.otgmaster.engine.MountCoordinator.sessionPlaintextCreds
     private val excludedDeviceKeys = mutableStateOf<Set<String>>(emptySet())
     /** Settings → Read-only mode: the default for any partition with no choice of its own. */
@@ -428,7 +364,7 @@ class MainActivity : AppCompatActivity() {
     // What the screen does with the USB broadcasts, which MountCoordinator hears for the process.
 
     private fun onUsbAttached() {
-        usbWaitSince = 0L
+        engine.usbAttached(null, fromIntent = false)
         scanFoundNoDrive.value = false
         notificationAskedThisPlugIn = false
         notificationsOffLogged = false
@@ -457,8 +393,8 @@ class MainActivity : AppCompatActivity() {
         // activity's own: the previous screen's connections to drives not mounted are released,
         // so this one probes them again (which is what runs auto mount after a relaunch), and the
         // work its own coroutines tracked, cancelled with it, is forgotten rather than left stuck.
-        closeOpenedDevices()
-        app.fayaz.otgmaster.engine.MountCoordinator.forgetScreenWork()
+        // The engine does all of it (5c), and follows any Unmount or Eject still waiting.
+        engine.screenTakeover()
         // Before the first frame, so it is laid out edge-to-edge from the start; the icon
         // colours follow the in-app theme once it is read (applySystemBarAppearance).
         enableEdgeToEdge()
@@ -492,7 +428,7 @@ class MainActivity : AppCompatActivity() {
         // (slice 4g). The screen stays on while one runs, and an Encrypt's password goes to the
         // password manager once the volume exists.
         lifecycleScope.launch {
-            androidx.compose.runtime.snapshotFlow { driveOperation.value }.collect { op ->
+            screen.state.map { it.driveOperation }.distinctUntilChanged().collect { op ->
                 if (op != null && !op.finished) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 if (op?.finished == true) offerToPasswordManager(op.error == null)
@@ -514,12 +450,8 @@ class MainActivity : AppCompatActivity() {
         sharedPreferences = getSharedPreferences("otgmaster_prefs", Context.MODE_PRIVATE)
         val savedTheme = sharedPreferences.getString("theme_mode", ThemeMode.SYSTEM.name)
         _themeMode.value = ThemeMode.valueOf(savedTheme ?: ThemeMode.SYSTEM.name)
-        // The engine owns the saved credentials (slice 4e); first use moves any from the old store.
-        app.fayaz.otgmaster.engine.MountCoordinator.credentialStore
         autoMountEnabled.value = sharedPreferences.getBoolean("auto_mount", false)
         usbAccessMode.value = app.fayaz.otgmaster.usb.UsbAccessMode.fromPref(sharedPreferences.getString(PREF_USB_ACCESS, null))
-        // An Eject or Unmount that was waiting when the last instance of this activity went away.
-        app.fayaz.otgmaster.engine.MountCoordinator.resumePendingWaits()
         excludedDeviceKeys.value = engine.excluded()
         readOnlyDefault.value = sharedPreferences.getBoolean(PREF_READ_ONLY_DEFAULT, false)
         backupsHidden.value = sharedPreferences.getBoolean(PREF_BACKUPS_HIDDEN, false)
@@ -544,7 +476,7 @@ class MainActivity : AppCompatActivity() {
             // for itself, but the mount pre-flight can bring this activity forward, and
             // the flag belongs to whichever window is actually in front.
             androidx.compose.runtime.LaunchedEffect(isDarkTheme) { applySystemBarAppearance(isDarkTheme) }
-            val benchRunning = OtgMasterState.benchmarkRunning.value
+            val benchRunning = screen.state.collectAsState().value.benchmarkRunning
             androidx.compose.runtime.LaunchedEffect(benchRunning) {
                 if (benchRunning) {
                     window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -580,12 +512,12 @@ class MainActivity : AppCompatActivity() {
                             },
                         )
                     }
-                    val unlocking by unlockingPartitions.collectAsState()
+                    val ss by screen.state.collectAsState()
                     OtgMasterApp(
-                        unlockingPartitions = unlocking,
-                        // Through the engine's door (slice 4b); the engine's list is the key, so the form
-                        // reads it again whenever it changes.
-                        deviceCandidates = remember(_deviceCandidates.value) { engine.devices() },
+                        unlockingPartitions = ss.unlockingPartitions,
+                        // Through the engine's door (slice 4b); the engine's count of changes to its list
+                        // is the key (5c), so the form reads it again whenever it changes.
+                        deviceCandidates = remember(ss.devicesVersion) { engine.devices() },
                         mountedDrives = mountedDrivesState.value,
                         logs = logsState,
                         themeMode = themeMode,
@@ -598,7 +530,7 @@ class MainActivity : AppCompatActivity() {
                             usbAccessMode.value = mode
                             sharedPreferences.edit().putString(PREF_USB_ACCESS, mode.prefValue).apply()
                         },
-                        usbHint = usbHint.value,
+                        usbHint = ss.usbHint,
                         onEject = { d -> ejectTapped(d) },
                         onCancelEject = { key -> cancelEject(key) },
                         sessionCredentials = sessionPlaintextCreds,
@@ -674,11 +606,13 @@ class MainActivity : AppCompatActivity() {
                         // Both read the drive; the screen asks off its main thread (5c).
                         suggestedLabel = { d -> engine.suggestedLabel(d.id) ?: "OTGMASTER" },
                         driveSpace = { d -> engine.space(d.id) },
-                        driveOperation = driveOperation.value,
+                        driveOperation = ss.driveOperation,
+                        pendingEjects = ss.pendingEjects,
+                        pendingUnmounts = ss.pendingUnmounts,
                         onDriveOperationClose = { engine.dismissOperation() },
-                        disconnectedDrives = OtgMasterState.disconnectedDrives.value,
-                        disconnectHistory = OtgMasterState.disconnectHistory.value,
-                        onDismissDisconnected = { OtgMasterState.dismissDisconnected(it) },
+                        disconnectedDrives = ss.disconnectedDrives,
+                        disconnectHistory = ss.disconnectHistory,
+                        onDismissDisconnected = { engine.dismissDisconnected(it) },
                     )
                     if (hiddenProtectionActive.value) {
                         app.fayaz.otgmaster.ui.HiddenProtectionActiveDialog(onDismiss = { hiddenProtectionActive.value = false })
@@ -711,8 +645,7 @@ class MainActivity : AppCompatActivity() {
         backupNotificationTap(intent)
         handleOpenMounted(intent)
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
-            usbWaitSince = 0L
-            forgetEjected(intent.getParcelableExtraCompat<UsbDevice>(UsbManager.EXTRA_DEVICE))
+            engine.usbAttached(intent.getParcelableExtraCompat<UsbDevice>(UsbManager.EXTRA_DEVICE), fromIntent = true)
             attachLaunchAt = android.os.SystemClock.elapsedRealtime()
             notificationAskedThisPlugIn = false
             notificationsOffLogged = false
@@ -963,12 +896,11 @@ class MainActivity : AppCompatActivity() {
             usbScanWarning.value = true
             return
         }
-        OtgMasterState.ejectedDevices.clear()
+        engine.clearEjected()
         refreshDevices(userScan = true)
         scanFoundNoDrive.value = usbDeviceProvider.getDevices().none { UsbDeviceDescriber.isMassStorageDevice(it) }
     }
 
-    private fun forgetEjected(device: UsbDevice?) = app.fayaz.otgmaster.engine.MountCoordinator.forgetEjected(device)
 
     /** The mounted partitions an Eject of [key] takes with it, from the screen's copy. */
     private fun ejectTargets(key: String) = mountedDrivesState.value.filter { it.sourceDeviceName == key }
@@ -1032,7 +964,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
         // Shown while the engine still waits; an Eject that ran or was dropped takes it away.
-        ejectBusyDialog.value?.takeIf { it in OtgMasterState.pendingEjects.value }?.let { key ->
+        ejectBusyDialog.value?.takeIf { it in screen.state.value.pendingEjects }?.let { key ->
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { dismissEjectDialog(key) },
                 title = { Text(stringResource(R.string.eject_busy_title)) },
@@ -1051,7 +983,7 @@ class MainActivity : AppCompatActivity() {
                 },
             )
         }
-        unmountBusyDialog.value?.takeIf { it in OtgMasterState.pendingUnmounts.value }?.let { id ->
+        unmountBusyDialog.value?.takeIf { it in screen.state.value.pendingUnmounts }?.let { id ->
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { dismissUnmountDialog(id) },
                 title = { Text(stringResource(R.string.eject_busy_title)) },
@@ -1092,9 +1024,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ── Format and Encrypt ────────────────────────────────────────────────────
-
-    /** The running or last Format/Encrypt, shown by DriveOperationDialog; the engine's (slice 4g). */
-    private val driveOperation get() = app.fayaz.otgmaster.engine.MountCoordinator.driveOperation
 
     /**
      * The Encrypt waiting to offer its password to the password manager: its name there (the
@@ -1368,7 +1297,7 @@ class MainActivity : AppCompatActivity() {
             override fun onAuthenticationFailed() {}
         }
         val prompt = androidx.biometric.BiometricPrompt(this, executor, callback)
-        val displayName = _deviceCandidates.value.find { it.deviceName == deviceName }?.displayName ?: deviceName
+        val displayName = engine.devices().find { it.deviceName == deviceName }?.displayName ?: deviceName
         val builder = androidx.biometric.BiometricPrompt.PromptInfo.Builder()
             .setTitle(getString(R.string.auto_mount_prompt_title))
             .setSubtitle(displayName)
@@ -1487,7 +1416,6 @@ class MainActivity : AppCompatActivity() {
     }
 
 
-    private fun removeDriveShortcut(driveId: String) = app.fayaz.otgmaster.engine.MountCoordinator.removeShortcut(driveId)
 
     private inline fun <reified T> Intent.getParcelableExtraCompat(name: String): T? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1641,6 +1569,9 @@ fun OtgMasterApp(
     driveSpace: (app.fayaz.otgmaster.engine.DriveSnapshot) -> Pair<Long, Long>? = { null },
     /** The engine's drive behind a snapshot, for what still needs it (recovery, until 2b step 2 slice 5). */
     driveOperation: app.fayaz.otgmaster.ui.DriveOperation? = null,
+    /** Devices and partitions whose Eject or Unmount waits for a transfer (the engine's, 5c). */
+    pendingEjects: Set<String> = emptySet(),
+    pendingUnmounts: Set<String> = emptySet(),
     onDriveOperationClose: () -> Unit = {},
     disconnectedDrives: List<DisconnectedDrive> = emptyList(),
     disconnectHistory: Map<String, List<DisconnectEvent>> = emptyMap(),
@@ -1913,8 +1844,8 @@ fun OtgMasterApp(
                             val canClearCredentials = !drive.isPlain && deviceKey != null && hasCachedCreds(deviceKey, null)
                             // A phone or camera over MTP, or a mounted backup, is read-only: browsing is all there is.
                             val browseOnly = drive.browseOnly
-                            val ejectPending = deviceKey != null && deviceKey in OtgMasterState.pendingEjects.value
-                            val unmountPending = !ejectPending && drive.id in OtgMasterState.pendingUnmounts.value
+                            val ejectPending = deviceKey != null && deviceKey in pendingEjects
+                            val unmountPending = !ejectPending && drive.id in pendingUnmounts
                             if (ejectPending || unmountPending) {
                                 Text(
                                     stringResource(if (ejectPending) R.string.eject_pending else R.string.unmount_pending),

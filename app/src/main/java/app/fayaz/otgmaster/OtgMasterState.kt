@@ -340,6 +340,14 @@ object OtgMasterState {
      * Serialises the device I/O of unlocks, mounts and unmounts across the process. It was a
      * field of MainActivity, so a teardown still running after a recreated activity's mount
      * started held a different lock from it.
+     *
+     * Every partition of a drive shares one USB mass-storage device with a single command pipe.
+     * Auto mount unlocked each candidate at once, so a four-partition drive had four unlocks
+     * reading the same device together: on a Pixel 10 Pro XL the transport collapsed with "Could
+     * not read from device, result == -1" and "MAX_RECOVERY_ATTEMPTS Exceeded", two partitions
+     * never mounted, and the retry storm ran long enough to starve the next unmount. Reads are
+     * serialised inside LibaumsRawBlockDevice already; this keeps whole unlock sequences from
+     * interleaving, which is what the device could not take.
      */
     val deviceMutex = kotlinx.coroutines.sync.Mutex()
 
