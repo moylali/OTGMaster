@@ -239,7 +239,7 @@ class MainActivity : AppCompatActivity() {
         get() = app.fayaz.otgmaster.engine.MountCoordinator.usbWaitSince
         set(v) { app.fayaz.otgmaster.engine.MountCoordinator.usbWaitSince = v }
     /** A drive whose Eject would take other partitions with it, while that is asked. */
-    private val ejectConfirm = mutableStateOf<MountedDrive?>(null)
+    private val ejectConfirm = mutableStateOf<app.fayaz.otgmaster.engine.DriveSnapshot?>(null)
     /** The device whose "transfer in progress" dialog is up. */
     private val ejectBusyDialog = mutableStateOf<String?>(null)
     /** The partition whose "transfer in progress" dialog is up, for Unmount. */
@@ -468,17 +468,10 @@ class MainActivity : AppCompatActivity() {
         // Once per process, not per onCreate: libaums keeps every registration (see DiskMounter).
         app.fayaz.otgmaster.disk.DiskMounter.ensureRegistered()
 
-        // Read grants a previous process extended and could not revoke (it crashed or was killed).
-        if (OtgMasterState.mountedDrives.isEmpty()) {
-            app.fayaz.otgmaster.provider.VeraCryptDocumentProvider.revokeLeftoverGrants(applicationContext)
-        }
-        // Keeps the process unfrozen while anything is mounted (MountedDriveService).
-        OtgMasterState.onMountedChanged = { drives ->
-            MountedDriveService.update(applicationContext, drives.map(::driveTitle))
-            app.fayaz.otgmaster.provider.VeraCryptDocumentProvider
-                .revokeExtendedGrants(applicationContext, drives.map { it.id }.toSet())
-        }
-        MountedDriveService.update(applicationContext, OtgMasterState.mountedDrives.map(::driveTitle))
+        // The engine keeps MountedDriveService, the provider's grants and the disconnected cards in
+        // step with the mounted list (5c); a screen coming up asks it to start the service if
+        // Android refused it earlier.
+        engine.ensureService()
         // A backup mounted from Manage backups lands here like a partition does: toast and
         // highlight, once this screen is the one being looked at.
         lifecycleScope.launch {
@@ -516,31 +509,6 @@ class MainActivity : AppCompatActivity() {
         engine.attachScreen(screenToken, resumed = false)
         screenAttached = true
 
-        installedUnmountAll = {
-            // Timed because an unmount on a Huawei P20 Lite took over 90s to be
-            // observed by the benchmark, with no app log at all in that window and
-            // everything firing at once the moment the wait expired. removeDrive is
-            // synchronous, so the mount list should empty the instant this body
-            // runs — which means the body was not running. These timestamps say
-            // whether the delay is before the post is serviced (main thread busy)
-            // or inside unmountDrive itself.
-            val posted = System.currentTimeMillis()
-            android.util.Log.i("OTGMaster", "unmountAll: posted to main thread")
-            runOnUiThread {
-                val entered = System.currentTimeMillis()
-                android.util.Log.i("OTGMaster",
-                    "unmountAll: main thread entered after ${entered - posted}ms")
-                OtgMasterState.mountedDrives.toList().forEach { unmountDrive(it) }
-                android.util.Log.i("OTGMaster",
-                    "unmountAll: done in ${System.currentTimeMillis() - entered}ms, " +
-                    "${OtgMasterState.mountedDrives.size} drive(s) still listed")
-            }
-        }
-        OtgMasterState.unmountAllRequest = installedUnmountAll
-        installedDetachRequest = { deviceKey ->
-            runOnUiThread { app.fayaz.otgmaster.engine.MountCoordinator.usbGone(null) { it == deviceKey } }
-        }
-        OtgMasterState.detachRequest = installedDetachRequest
 
         
         sharedPreferences = getSharedPreferences("otgmaster_prefs", Context.MODE_PRIVATE)
@@ -557,7 +525,7 @@ class MainActivity : AppCompatActivity() {
         backupsHidden.value = sharedPreferences.getBoolean(PREF_BACKUPS_HIDDEN, false)
         sliderHintSeen.value = sharedPreferences.getBoolean(PREF_SLIDER_HINT_SEEN, false)
         sliderHintOff.value = sharedPreferences.getBoolean(PREF_SLIDER_HINT_OFF, false)
-        sliderHintOnOpen = !sliderHintOff.value && savedInstanceState == null && OtgMasterState.mountedDrives.isNotEmpty() &&
+        sliderHintOnOpen = !sliderHintOff.value && savedInstanceState == null && engine.drives().isNotEmpty() &&
             intent?.getBooleanExtra(EXTRA_OPEN_MOUNTED, false) != true   // that opens the slider itself
         readOnlyChoices.value = sharedPreferences.getStringSet(PREF_READ_ONLY_CHOICES, emptySet()).orEmpty()
             .mapNotNull { e -> e.substringBeforeLast('|', "").takeIf { it.isNotEmpty() }?.let { it to e.endsWith("|1") } }
@@ -631,7 +599,7 @@ class MainActivity : AppCompatActivity() {
                             sharedPreferences.edit().putString(PREF_USB_ACCESS, mode.prefValue).apply()
                         },
                         usbHint = usbHint.value,
-                        onEject = { d -> live(d)?.let { ejectTapped(it) } },
+                        onEject = { d -> ejectTapped(d) },
                         onCancelEject = { key -> cancelEject(key) },
                         sessionCredentials = sessionPlaintextCreds,
                         hasCachedCreds = { deviceKey, startBlock -> engine.hasSaved(deviceKey, startBlock) },
@@ -654,12 +622,12 @@ class MainActivity : AppCompatActivity() {
                             attemptUnlock(deviceName, candidate, pwd, pim, keyfiles, cipher, hash, protectHidden = protect,
                                 useBackupHeader = backupHeader, onComplete = onComplete)
                         },
-                        onUnmount = { d -> live(d)?.let { unmountTapped(it) } },
+                        onUnmount = { d -> unmountTapped(d) },
                         onCancelUnmount = { id -> cancelUnmount(id) },
-                        onOpenFilesApp = { d -> live(d)?.let { openFilesApp(it) } },
+                        onOpenFilesApp = { d -> openFilesApp(d.id) },
                         journalRepairPrompt = journalRepairPrompt.value,
                         onRequestJournalRepair = { drive -> journalRepairPrompt.value = drive.id },
-                        onJournalRepair = { d -> live(d)?.let { repairJournal(it) } },
+                        onJournalRepair = { d -> repairJournal(d.id) },
                         onJournalRepairDismiss = { journalRepairPrompt.value = null },
                         onClearLogs = { clearLogs() },
                         onCopyText = { text, label -> copyText(text, label) },
@@ -698,14 +666,14 @@ class MainActivity : AppCompatActivity() {
                         newlyMountedDriveIds = newlyMountedDriveIds.value,
                         onHighlightConsumed = { driveId -> newlyMountedDriveIds.value = newlyMountedDriveIds.value - driveId },
                         // null means available, so a drive that is gone must not fall through to it.
-                        formatUnavailable = { d -> live(d).let { if (it == null) "" else formatUnavailable(it) } },
-                        encryptUnavailable = { d -> live(d).let { if (it == null) "" else encryptUnavailable(it) } },
-                        driveSummary = { d -> live(d)?.let { driveSummary(it) } },
-                        onFormat = { d, req -> live(d)?.let { formatDrive(it, req) } },
-                        onEncrypt = { d, req -> live(d)?.let { encryptDrive(it, req) } },
-                        suggestedLabel = { d -> live(d)?.let { suggestedVolumeLabel(it) } ?: "OTGMASTER" },
-                        driveSpace = { d -> live(d)?.let { it.fileSystem.capacity to it.fileSystem.freeSpace } },
-                        liveDrive = { id -> OtgMasterState.mountedDrives.firstOrNull { it.id == id } },
+                        formatUnavailable = { d -> formatUnavailable(d) },
+                        encryptUnavailable = { d -> encryptUnavailable(d) },
+                        driveSummary = { d -> driveSummary(d) },
+                        onFormat = { d, req -> formatDrive(d, req) },
+                        onEncrypt = { d, req -> encryptDrive(d, req) },
+                        // Both read the drive; the screen asks off its main thread (5c).
+                        suggestedLabel = { d -> engine.suggestedLabel(d.id) ?: "OTGMASTER" },
+                        driveSpace = { d -> engine.space(d.id) },
                         driveOperation = driveOperation.value,
                         onDriveOperationClose = { engine.dismissOperation() },
                         disconnectedDrives = OtgMasterState.disconnectedDrives.value,
@@ -785,17 +753,10 @@ class MainActivity : AppCompatActivity() {
         isAutoMountPromptShowing = false
         restoreDeferredCandidates()
         if (refreshWaitsForScreen) refreshDevices()
-        // Drives mounted without the service (Android refused it, on an OEM's rules or a race
-        // with the lock screen): on screen is when Android allows it, so ask again.
-        if (OtgMasterState.mountedDrives.isNotEmpty() && !MountedDriveService.isRunning) {
-            MountedDriveService.update(applicationContext, OtgMasterState.mountedDrives.map(::driveTitle))
-        }
+        // Drives mounted without the service: on screen is when Android allows it, so ask again.
+        engine.ensureService()
     }
 
-    // The handlers this instance installed, so onDestroy can tell them apart from a
-    // successor's. See onDestroy.
-    private var installedUnmountAll: (() -> Unit)? = null
-    private var installedDetachRequest: ((String) -> Unit)? = null
     /** This instance's name to the engine, so a successor's events are not taken by it. */
     private val screenToken = java.util.UUID.randomUUID().toString()
     private var screenAttached = false
@@ -839,16 +800,12 @@ class MainActivity : AppCompatActivity() {
             engine.detachScreen(screenToken)
             screenAttached = false
         }
-        if (OtgMasterState.unmountAllRequest === installedUnmountAll) OtgMasterState.unmountAllRequest = null
-        if (OtgMasterState.detachRequest === installedDetachRequest) OtgMasterState.detachRequest = null
-        installedUnmountAll = null
-        installedDetachRequest = null
         if (successor == null) closeOpenedDevices()
         super.onDestroy()
     }
 
     /** Releases the connections nothing uses; the engine decides which (see [MountCoordinator.releaseIdleConnections]). */
-    private fun closeOpenedDevices() = app.fayaz.otgmaster.engine.MountCoordinator.releaseIdleConnections()
+    private fun closeOpenedDevices() = engine.releaseIdleConnections()
 
     /** Key for a partition: the same device key + start block saved credentials use. */
     private fun partitionKey(deviceKey: String, startBlock: Long) = "$deviceKey@$startBlock"
@@ -993,22 +950,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * [onTornDown] runs on the main thread once the filesystem is unmounted and the decrypted
-     * device closed, and not at all if that fails: anything that tells the user the drive is
-     * safe to unplug belongs there, not after this function returns, because the teardown
-     * itself runs later on another thread and can wait behind another partition's unlock.
-     */
-    private fun unmountDrive(
-        drive: MountedDrive, isManual: Boolean = false, disconnected: Boolean = false,
-        onTornDown: (() -> Unit)? = null,
-    ) {
-        if (isManual) {
-            drive.sourceDeviceName?.let(app.fayaz.otgmaster.engine.MountCoordinator::markManuallyUnmounted)
-        }
-        app.fayaz.otgmaster.engine.MountCoordinator.unmount(drive, disconnected, onTornDown)
-    }
-
     // ── USB access and Eject ──────────────────────────────────────────────────
 
     private fun androidHoldsUsb(): Boolean = app.fayaz.otgmaster.engine.MountCoordinator.androidHoldsUsb()
@@ -1029,25 +970,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun forgetEjected(device: UsbDevice?) = app.fayaz.otgmaster.engine.MountCoordinator.forgetEjected(device)
 
-    private fun ejectTargets(key: String) = app.fayaz.otgmaster.engine.MountCoordinator.ejectTargets(key)
+    /** The mounted partitions an Eject of [key] takes with it, from the screen's copy. */
+    private fun ejectTargets(key: String) = mountedDrivesState.value.filter { it.sourceDeviceName == key }
 
-    private fun ejectTapped(drive: MountedDrive) {
+    private fun ejectTapped(drive: app.fayaz.otgmaster.engine.DriveSnapshot) {
         val key = drive.sourceDeviceName ?: return
         if (ejectTargets(key).size > 1) ejectConfirm.value = drive else startEject(key)
     }
-
-    /** True while something still needs the drive: an open file, or a backup that uses it. */
-    private fun deviceBusy(key: String): Boolean = app.fayaz.otgmaster.engine.MountCoordinator.deviceBusy(key)
-
-    /** The same for [drives] alone, and the backups mounted from them. */
-    private fun drivesBusy(drives: List<MountedDrive>): Boolean = app.fayaz.otgmaster.engine.MountCoordinator.drivesBusy(drives)
 
     /**
      * Unmount waits for a transfer as Eject does, so that a copy in Files or a backup running
      * against the partition is not cut off part way. The engine runs the wait (slice 4c); the
      * screen shows its dialog while the Unmount is pending.
      */
-    private fun unmountTapped(drive: MountedDrive) {
+    private fun unmountTapped(drive: app.fayaz.otgmaster.engine.DriveSnapshot) {
         if (engine.unmount(drive.id)) unmountBusyDialog.value = drive.id
     }
 
@@ -1182,35 +1118,31 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Why Format is not offered for [drive], or null if it is. */
-    private fun formatUnavailable(drive: MountedDrive): String? = when {
-        drive.isReadOnly -> getString(R.string.action_unavailable_read_only)
-        drive.isHiddenOrOuter -> getString(R.string.action_unavailable_hidden)
-        drive.filesystemName !in setOf("FAT32", "exFAT", "ext2", "ext3", "ext4", "NTFS") ->
-            getString(R.string.format_unavailable_fs, drive.filesystemName)
-        drive.blockDevice == null -> getString(R.string.encrypt_unavailable_bounds)
-        else -> null
-    }
+    private fun formatUnavailable(drive: app.fayaz.otgmaster.engine.DriveSnapshot): String? = blockerText(drive.formatBlocker, drive)
 
     /** Why Encrypt is not offered for [drive], or null if it is. */
-    private fun encryptUnavailable(drive: MountedDrive): String? = when {
-        drive.isReadOnly -> getString(R.string.action_unavailable_read_only)
-        // Encrypt rewrites the whole partition, straight past the protected range.
-        drive.isHiddenOrOuter -> getString(R.string.action_unavailable_hidden)
-        drive.partitionStartBlock == null || drive.partitionBlockCount == null || drive.rawBlockDevice == null ->
-            getString(R.string.encrypt_unavailable_bounds)
-        drive.rawBlockDevice.blockSize != 512 -> getString(R.string.encrypt_unavailable_sector)
-        else -> null
+    private fun encryptUnavailable(drive: app.fayaz.otgmaster.engine.DriveSnapshot): String? = blockerText(drive.encryptBlocker, drive)
+
+    /** The engine works out why an action is not offered (DriveSnapshot's blockers); the screen words it. */
+    private fun blockerText(code: String?, drive: app.fayaz.otgmaster.engine.DriveSnapshot): String? = when (code) {
+        null -> null
+        app.fayaz.otgmaster.engine.DriveSnapshot.BLOCK_READ_ONLY -> getString(R.string.action_unavailable_read_only)
+        app.fayaz.otgmaster.engine.DriveSnapshot.BLOCK_HIDDEN -> getString(R.string.action_unavailable_hidden)
+        app.fayaz.otgmaster.engine.DriveSnapshot.BLOCK_FILESYSTEM -> getString(R.string.format_unavailable_fs, drive.filesystemName)
+        app.fayaz.otgmaster.engine.DriveSnapshot.BLOCK_SECTOR -> getString(R.string.encrypt_unavailable_sector)
+        else -> getString(R.string.encrypt_unavailable_bounds)
     }
 
-    private fun driveSummary(drive: MountedDrive): app.fayaz.otgmaster.ui.DriveSummary {
-        val type = drive.sourceVolumeCandidate?.containerType
-        val bytes = (drive.partitionBlockCount ?: 0L) * (drive.rawBlockDevice?.blockSize ?: 512)
+    /** What the Format and Encrypt forms say about [drive]. Reads the drive when its partition's size is unknown: off the main thread. */
+    private fun driveSummary(drive: app.fayaz.otgmaster.engine.DriveSnapshot): app.fayaz.otgmaster.ui.DriveSummary {
+        val type = drive.containerType
+        val bytes = drive.partitionBytes
         return app.fayaz.otgmaster.ui.DriveSummary(
             deviceName = drive.sourceDeviceDisplayName ?: drive.name,
             partitionLabel = drive.partitionLabel,
             filesystem = drive.filesystemName,
             container = if (type == null || drive.isPlain) "Not encrypted" else encryptionTag(type).first,
-            sizeText = if (bytes > 0) formatSize(bytes) else formatSize(drive.fileSystem.capacity),
+            sizeText = formatSize(if (bytes > 0) bytes else engine.space(drive.id)?.first ?: 0L),
             serial = drive.sourceDeviceName?.split(":")?.getOrNull(2)?.takeIf { it.isNotBlank() },
         )
     }
@@ -1219,7 +1151,7 @@ class MainActivity : AppCompatActivity() {
      * Format: an empty filesystem of the same kind, size, cluster size and label, written
      * through the device the volume is mounted from, so a container stays as it is.
      */
-    private fun formatDrive(drive: MountedDrive, req: app.fayaz.otgmaster.ui.FormatRequest) {
+    private fun formatDrive(drive: app.fayaz.otgmaster.engine.DriveSnapshot, req: app.fayaz.otgmaster.ui.FormatRequest) {
         // The engine formats, remounts and shows its progress (slice 4g).
         engine.format(drive.id, req)
     }
@@ -1229,7 +1161,7 @@ class MainActivity : AppCompatActivity() {
      * exFAT, FAT32, ext4 or NTFS, offered for unlock in the old volume's place. Erases the
      * partition.
      */
-    private fun encryptDrive(drive: MountedDrive, req: app.fayaz.otgmaster.ui.EncryptRequest) {
+    private fun encryptDrive(drive: app.fayaz.otgmaster.engine.DriveSnapshot, req: app.fayaz.otgmaster.ui.EncryptRequest) {
         // Kept before the volume is created, and only if asked: the engine wipes its copy.
         // The username is the device and the partition, nothing else (decided 10-30): it is
         // what the user sees in the manager and picks in its chooser. The rest (PIM, keyfiles,
@@ -1255,26 +1187,21 @@ class MainActivity : AppCompatActivity() {
      * unreplayed. Called from [updateMountedDrives], which every mount path reaches:
      * hooking the mount paths themselves missed the whole-device one.
      */
-    private fun offerJournalRepair(drives: List<MountedDrive>) {
+    private fun offerJournalRepair(drives: List<app.fayaz.otgmaster.engine.DriveSnapshot>) {
         journalRepairOffered.retainAll(drives.map { it.id }.toSet())
         if (journalRepairPrompt.value != null) return
-        drives.firstOrNull {
-            it.id !in journalRepairOffered &&
-                (it.fileSystem as? app.fayaz.otgmaster.ext4.Ext4FileSystem)?.needsJournalRecovery == true
-        }?.let {
+        drives.firstOrNull { it.id !in journalRepairOffered && it.needsJournalRecovery }?.let {
             journalRepairOffered += it.id
             journalRepairPrompt.value = it.id
         }
     }
 
     /** Replays [drive]'s ext4 journal, after which it takes writes; the engine runs it (slice 4g). */
-    private fun repairJournal(drive: MountedDrive) {
+    private fun repairJournal(driveId: String) {
         journalRepairPrompt.value = null
-        engine.repairJournal(drive.id)
+        engine.repairJournal(driveId)
     }
 
-    /** The engine's drive a snapshot names, if it is still mounted. */
-    private fun live(d: app.fayaz.otgmaster.engine.DriveSnapshot): MountedDrive? = OtgMasterState.mountedDrives.firstOrNull { it.id == d.id }
 
     private val engine by lazy { app.fayaz.otgmaster.engine.OtgEngineClient(this) }
     private val backups by lazy { app.fayaz.otgmaster.engine.BackupClient.get(this) }
@@ -1293,17 +1220,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateMountedDrives() {
-        val drives = OtgMasterState.mountedDrives.toList()
         // The screen gets copies through the engine's door; what it does with a drive names it by
-        // id (2b step 2, slice 4). In one process the call is direct.
-        mountedDrivesState.value = engine.drives()
-        OtgMasterState.clearDisconnectedFor(drives)
+        // id (2b step 2, slice 4). In one process the call is direct. The engine closes the
+        // disconnected cards of partitions that mounted again (5c).
+        val drives = engine.drives()
+        mountedDrivesState.value = drives
         offerJournalRepair(drives)
     }
 
-    private fun openFilesApp(drive: MountedDrive) {
+    private fun openFilesApp(driveId: String) {
         val authority = app.fayaz.otgmaster.provider.VeraCryptDocumentProvider.AUTHORITY
-        val rootId = app.fayaz.otgmaster.provider.VeraCryptDocumentProvider.rootIdForDrive(drive.id)
+        val rootId = app.fayaz.otgmaster.provider.VeraCryptDocumentProvider.rootIdForDrive(driveId)
         // BROWSE with a root URI (content://authority/root/rootId) tells DocumentsUI to open
         // directly at that root rather than its default Downloads location. A document URI
         // doesn't pass the isRootUri() check in FilesActivity and falls back to Downloads.
@@ -1491,7 +1418,8 @@ class MainActivity : AppCompatActivity() {
         }
         if (uris.isEmpty()) return
 
-        if (OtgMasterState.mountedDrives.isEmpty()) {
+        val mounted = engine.drives()
+        if (mounted.isEmpty()) {
             toastState.value = Pair("No drives mounted. Mount a drive first.", false)
             return
         }
@@ -1502,7 +1430,7 @@ class MainActivity : AppCompatActivity() {
         // If a specific drive was tapped via a sharing shortcut use that drive's root;
         // otherwise use the first mounted drive (single drive = no ambiguity).
         val driveId = intent.getStringExtra(EXTRA_DRIVE_ID)
-            ?: OtgMasterState.mountedDrives.firstOrNull()?.id
+            ?: mounted.firstOrNull()?.id
         val initialUri = driveId?.let { id ->
             val rootId = app.fayaz.otgmaster.provider.VeraCryptDocumentProvider.rootIdForDrive(id)
             Uri.parse("content://${app.fayaz.otgmaster.provider.VeraCryptDocumentProvider.AUTHORITY}/root/$rootId")
@@ -1558,7 +1486,6 @@ class MainActivity : AppCompatActivity() {
         return uri.lastPathSegment
     }
 
-    private fun pushDriveShortcut(drive: MountedDrive) = app.fayaz.otgmaster.engine.MountCoordinator.pushShortcut(drive)
 
     private fun removeDriveShortcut(driveId: String) = app.fayaz.otgmaster.engine.MountCoordinator.removeShortcut(driveId)
 
@@ -1713,7 +1640,6 @@ fun OtgMasterApp(
     /** Capacity and free space; reads the volume under its lock, so called off the main thread. */
     driveSpace: (app.fayaz.otgmaster.engine.DriveSnapshot) -> Pair<Long, Long>? = { null },
     /** The engine's drive behind a snapshot, for what still needs it (recovery, until 2b step 2 slice 5). */
-    liveDrive: (String) -> MountedDrive? = { null },
     driveOperation: app.fayaz.otgmaster.ui.DriveOperation? = null,
     onDriveOperationClose: () -> Unit = {},
     disconnectedDrives: List<DisconnectedDrive> = emptyList(),

@@ -13,10 +13,11 @@ class SnapshotJsonTest {
         filesystemName = "ext2", containerType = ContainerType.LUKS1, readOnlyReason = "ext2 is read-only",
         isHiddenOrOuter = true, volumeTypeLabel = "Outer", partitionKey = "5451:4102:071C@2048",
         isBackup = false, browseOnly = false, needsJournalRecovery = true, canRecover = true,
+        formatBlocker = DriveSnapshot.BLOCK_READ_ONLY, encryptBlocker = DriveSnapshot.BLOCK_SECTOR, partitionBytes = 5_598_000_000L,
     )
     private val sparse = full.copy(id = "b", sourceDeviceName = null, sourceDeviceDisplayName = null, isPlain = true,
         containerType = null, readOnlyReason = null, isHiddenOrOuter = false, volumeTypeLabel = null,
-        isBackup = true, browseOnly = true, needsJournalRecovery = false)
+        isBackup = true, browseOnly = true, needsJournalRecovery = false, formatBlocker = null, encryptBlocker = null, partitionBytes = 0)
 
     @Test
     fun `drives round trip, with and without their optional values`() {

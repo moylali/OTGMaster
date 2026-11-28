@@ -34,6 +34,12 @@ data class DriveSnapshot(
     val needsJournalRecovery: Boolean,
     /** Its deleted files can be listed and recovered (FAT32 and exFAT on a block device); slice 5a. */
     val canRecover: Boolean = false,
+    /** Why Format is not offered, one of the BLOCK_ codes, or null when it is (5c). */
+    val formatBlocker: String? = null,
+    /** Why Encrypt is not offered, one of the BLOCK_ codes, or null when it is (5c). */
+    val encryptBlocker: String? = null,
+    /** The partition's size in bytes; 0 when its bounds are not known. */
+    val partitionBytes: Long = 0,
 ) {
     val isReadOnly: Boolean get() = readOnlyReason != null
 
@@ -57,7 +63,31 @@ data class DriveSnapshot(
                 d.fileSystem is app.fayaz.otgmaster.backup.restic.ResticFileSystem,
             needsJournalRecovery = (d.fileSystem as? app.fayaz.otgmaster.ext4.Ext4FileSystem)?.needsJournalRecovery == true,
             canRecover = RecoveryJobs.canRecover(d),
+            formatBlocker = when {
+                d.isReadOnly -> BLOCK_READ_ONLY
+                d.isHiddenOrOuter -> BLOCK_HIDDEN
+                d.filesystemName !in FORMATTABLE -> BLOCK_FILESYSTEM
+                d.blockDevice == null -> BLOCK_BOUNDS
+                else -> null
+            },
+            encryptBlocker = when {
+                d.isReadOnly -> BLOCK_READ_ONLY
+                // Encrypt rewrites the whole partition, straight past the protected range.
+                d.isHiddenOrOuter -> BLOCK_HIDDEN
+                d.partitionStartBlock == null || d.partitionBlockCount == null || d.rawBlockDevice == null -> BLOCK_BOUNDS
+                d.rawBlockDevice.blockSize != 512 -> BLOCK_SECTOR
+                else -> null
+            },
+            partitionBytes = (d.partitionBlockCount ?: 0L) * (d.rawBlockDevice?.blockSize ?: 512),
         )
+
+        const val BLOCK_READ_ONLY = "read_only"
+        const val BLOCK_HIDDEN = "hidden"
+        const val BLOCK_FILESYSTEM = "filesystem"
+        const val BLOCK_BOUNDS = "bounds"
+        const val BLOCK_SECTOR = "sector"
+        /** The filesystems Format can write. */
+        val FORMATTABLE = setOf("FAT32", "exFAT", "ext2", "ext3", "ext4", "NTFS")
     }
 }
 

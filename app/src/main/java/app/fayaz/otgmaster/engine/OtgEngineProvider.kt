@@ -95,6 +95,14 @@ class OtgEngineProvider : ContentProvider() {
             M_RECOVERY_THUMB -> out.putByteArray(K_BYTES, RecoveryJobs.thumbnail(context!!, arg!!, extras!!.getString(K_PATH)!!))
             M_RECOVERY_COPY -> out.putBoolean(K_RESULT, RecoveryJobs.recover(context!!, arg!!,
                 extras!!.getStringArrayList(K_PATHS).orEmpty(), Uri.parse(extras.getString(K_TARGET)!!)))
+            // The rest of the screen's direct reads (5c). Space and the label read the drive: the
+            // screen asks off its main thread. The service and the idle connections are the engine's.
+            M_SPACE -> OtgMasterState.getDrive(arg!!)?.takeUnless { it.fileSystem is app.fayaz.otgmaster.backup.restic.ResticFileSystem }?.let {
+                out.putLong(K_CAPACITY, it.fileSystem.capacity); out.putLong(K_FREE, it.fileSystem.freeSpace)
+            }
+            M_SUGGESTED_LABEL -> out.putString(K_LABEL, OtgMasterState.getDrive(arg!!)?.let { app.fayaz.otgmaster.suggestedVolumeLabel(it) })
+            M_ENSURE_SERVICE -> onMain { MountCoordinator.ensureService() }
+            M_RELEASE_IDLE -> onMain { MountCoordinator.releaseIdleConnections() }
             else -> if (!BackupDoor.handle(context!!, method, arg, extras, out)) throw IllegalArgumentException("unknown method $method")
         }
         return out
@@ -241,6 +249,9 @@ class OtgEngineProvider : ContentProvider() {
         const val M_RECOVERY_FILES = "recoveryFiles"; const val M_RECOVERY_CANCEL = "recoveryCancel"
         const val M_RECOVERY_CLOSE = "recoveryClose"; const val M_RECOVERY_THUMB = "recoveryThumb"
         const val M_RECOVERY_COPY = "recoveryCopy"
+        const val M_SPACE = "space"; const val M_SUGGESTED_LABEL = "suggestedLabel"
+        const val M_ENSURE_SERVICE = "ensureService"; const val M_RELEASE_IDLE = "releaseIdle"
+        const val K_CAPACITY = "capacity"; const val K_FREE = "free"
         const val K_TOKEN = "token"; const val K_STATE = "state"; const val K_FILES = "files"; const val K_BYTES = "bytes"
         const val K_PATH = "path"; const val K_PATHS = "paths"; const val K_TARGET = "target"
         const val K_FILESYSTEM = "filesystem"; const val K_LABEL = "label"; const val K_FULL = "full"; const val K_TYPE = "type"
@@ -446,6 +457,20 @@ class OtgEngineClient(context: Context) {
         }).getBoolean(OtgEngineProvider.K_RESULT)
 
     /** The drives the unlock form offers, with the partitions each can unlock. */
+    /** The drive's capacity and free space, read from its filesystem: off the main thread. Null for a backup or a drive gone. */
+    fun space(driveId: String): Pair<Long, Long>? = call(OtgEngineProvider.M_SPACE, driveId).let { b ->
+        if (b.containsKey(OtgEngineProvider.K_CAPACITY)) b.getLong(OtgEngineProvider.K_CAPACITY) to b.getLong(OtgEngineProvider.K_FREE) else null
+    }
+
+    /** The label Format and Encrypt start with (the volume's own, read from the drive): off the main thread. */
+    fun suggestedLabel(driveId: String): String? = call(OtgEngineProvider.M_SUGGESTED_LABEL, driveId).getString(OtgEngineProvider.K_LABEL)
+
+    /** Starts MountedDriveService if drives are mounted without it (Android refused it earlier). */
+    fun ensureService() { call(OtgEngineProvider.M_ENSURE_SERVICE) }
+
+    /** Closes the USB connections nothing uses, as a screen going away with no successor leaves them. */
+    fun releaseIdleConnections() { call(OtgEngineProvider.M_RELEASE_IDLE) }
+
     fun devices(): List<DeviceSnapshot> =
         call(OtgEngineProvider.M_DEVICES).getString(OtgEngineProvider.K_DEVICES)?.let(SnapshotJson::devices).orEmpty()
 }
