@@ -223,7 +223,7 @@ fun BackupSetupDialog(driveId: String, driveTitle: String, title: Int = R.string
                 BackupClient.Existing.Unreadable -> context.getString(R.string.backup_target_unreadable, VolumeInfo.displayPath(context, uri))
             }
             if (problem != null) {
-                app.fayaz.otgmaster.OtgMasterState.log("Select existing: $problem")
+                app.fayaz.otgmaster.engine.OtgEngineClient(context).log("Select existing: $problem")
                 error = problem
             }
         }
@@ -242,7 +242,7 @@ fun BackupSetupDialog(driveId: String, driveTitle: String, title: Int = R.string
             context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         }.recoverCatching {
             context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }.onFailure { app.fayaz.otgmaster.OtgMasterState.logFailure("backup-grant", "Could not keep access to the chosen folder", it) }
+        }.onFailure { app.fayaz.otgmaster.engine.OtgEngineClient(context).logFailure("backup-grant", "Could not keep access to the chosen folder", it) }
         // The folder decides the device: the picker lets the user wander to another one.
         val id = VolumeInfo.otgDriveId(uri)
         val device = devices.firstOrNull { it.driveId == id } ?: if (id == null) devices.first() else BackupDevice(id, VolumeInfo.displayPath(context, uri))
@@ -342,7 +342,7 @@ fun BackupSetupDialog(driveId: String, driveTitle: String, title: Int = R.string
                                 if (opens) { existingChecked = true; confirm = password; saved = true }
                                 else {
                                     error = context.getString(R.string.backup_target_wrong_password, folder)
-                                    app.fayaz.otgmaster.OtgMasterState.log("Select existing: ${error}")
+                                    app.fayaz.otgmaster.engine.OtgEngineClient(context).log("Select existing: ${error}")
                                 }
                             }
                         }, modifier = Modifier.semantics { contentDescription = "backup_existing_check" }) { Text(stringResource(R.string.backup_existing_check)) }
@@ -552,7 +552,7 @@ fun rememberJobActions(onMounted: () -> Unit = {}): JobActions {
         restoring = null
         if (uri == null) return@rememberLauncherForActivityResult
         runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
-            .onFailure { app.fayaz.otgmaster.OtgMasterState.logFailure("backup-grant", "Could not keep access to the chosen folder", it) }
+            .onFailure { app.fayaz.otgmaster.engine.OtgEngineClient(context).logFailure("backup-grant", "Could not keep access to the chosen folder", it) }
         backups.restoreLatest(job.id, uri)
     }
     val pickFolderAgain = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -560,7 +560,7 @@ fun rememberJobActions(onMounted: () -> Unit = {}): JobActions {
         relinking = null
         if (uri == null) return@rememberLauncherForActivityResult
         runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
-            .onFailure { app.fayaz.otgmaster.OtgMasterState.logFailure("backup-grant", "Could not keep access to the chosen folder", it) }
+            .onFailure { app.fayaz.otgmaster.engine.OtgEngineClient(context).logFailure("backup-grant", "Could not keep access to the chosen folder", it) }
         backups.relink(job.id, uri)
     }
 
@@ -771,7 +771,7 @@ fun withDeviceUnlock(context: Context, title: String, onOk: () -> Unit, onRefuse
     val activity = c as? androidx.fragment.app.FragmentActivity
     val canCheck = androidx.biometric.BiometricManager.from(context).canAuthenticate(auth) == androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS
     if (activity == null || !canCheck) {
-        app.fayaz.otgmaster.OtgMasterState.log("Backup password not shown: this phone has no screen lock to check")
+        app.fayaz.otgmaster.engine.OtgEngineClient(context).log("Backup password not shown: this phone has no screen lock to check")
         onRefused(context.getString(R.string.backup_password_needs_lock))
         return
     }
@@ -779,7 +779,7 @@ fun withDeviceUnlock(context: Context, title: String, onOk: () -> Unit, onRefuse
         object : androidx.biometric.BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: androidx.biometric.BiometricPrompt.AuthenticationResult) = onOk()
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                app.fayaz.otgmaster.OtgMasterState.log("Backup password not shown: $errString")
+                app.fayaz.otgmaster.engine.OtgEngineClient(context).log("Backup password not shown: $errString")
             }
         })
     prompt.authenticate(androidx.biometric.BiometricPrompt.PromptInfo.Builder().setTitle(title).setAllowedAuthenticators(auth).build())

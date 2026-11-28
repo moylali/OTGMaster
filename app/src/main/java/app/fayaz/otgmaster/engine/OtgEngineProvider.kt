@@ -89,6 +89,8 @@ class OtgEngineProvider : ContentProvider() {
             M_SCREEN_RESUMED -> ScreenRelay.setResumed(arg!!, extras?.getBoolean(K_RESUMED) == true)
             M_SCREEN_EVENTS -> out.putString(K_EVENTS, ScreenEvent.encode(ScreenRelay.take(arg!!)))
             M_LOG -> OtgMasterState.log(arg!!)
+            M_LOG_FAILURE -> OtgMasterState.logFailure(extras!!.getString(K_KIND)!!, arg!!, extras.getString(K_REASON)!!)
+            M_ANDROID_HOLDS_USB -> out.putBoolean(K_RESULT, MountCoordinator.androidHoldsUsb())
             M_CLEAR_LOG -> OtgMasterState.clearLogHistory()
             // Recovering deleted files (slice 5a): the engine reads the drive; the dialog asks.
             M_RECOVERY_START -> out.putString(K_TOKEN, RecoveryJobs.start(arg!!))
@@ -282,6 +284,8 @@ class OtgEngineProvider : ContentProvider() {
         const val M_SCREEN_STATE = "screenState"; const val M_SCREEN_TAKEOVER = "screenTakeover"
         const val M_USB_ATTACHED = "usbAttached"; const val M_CLEAR_EJECTED = "clearEjected"
         const val M_DISMISS_DISCONNECTED = "dismissDisconnected"
+        const val M_LOG_FAILURE = "logFailure"; const val M_ANDROID_HOLDS_USB = "androidHoldsUsb"
+        const val K_KIND = "kind"; const val K_REASON = "reason"
         const val K_FROM_INTENT = "fromIntent"
         const val K_CAPACITY = "capacity"; const val K_FREE = "free"
         const val K_TOKEN = "token"; const val K_STATE = "state"; const val K_FILES = "files"; const val K_BYTES = "bytes"
@@ -364,6 +368,16 @@ class OtgEngineClient(context: Context) {
 
     /** A line for the log: recorded for Report issue, and back to the live screen's pane as an event. */
     fun log(line: String) { call(OtgEngineProvider.M_LOG, line) }
+
+    /** A failure for the log, counted per [kind] by the engine so a storm of them stays readable. */
+    fun logFailure(kind: String, what: String, e: Throwable) {
+        call(OtgEngineProvider.M_LOG_FAILURE, what, Bundle().apply {
+            putString(OtgEngineProvider.K_KIND, kind); putString(OtgEngineProvider.K_REASON, app.fayaz.otgmaster.reasonOf(e))
+        })
+    }
+
+    /** Whether Android has mounted a USB drive itself (the engine's preferences remember its volumes). */
+    fun androidHoldsUsb(): Boolean = call(OtgEngineProvider.M_ANDROID_HOLDS_USB).getBoolean(OtgEngineProvider.K_RESULT)
 
     /** Clear in the log pane: the report's history goes too. */
     fun clearLog() { call(OtgEngineProvider.M_CLEAR_LOG) }

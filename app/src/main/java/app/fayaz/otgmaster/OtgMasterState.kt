@@ -242,9 +242,12 @@ object OtgMasterState {
      * At most [MAX_FAILURE_LINES] per [kind] per process, so a path failing in a loop
      * (a native read on a dying drive) cannot fill the log by itself.
      */
-    fun logFailure(kind: String, what: String, e: Throwable) {
+    fun logFailure(kind: String, what: String, e: Throwable) = logFailure(kind, what, e.reason())
+
+    /** The same with the reason already worded, as a screen sends it through the door (5c). */
+    fun logFailure(kind: String, what: String, reason: String) {
         val n = failureCounts.merge(kind, 1, Int::plus) ?: 1
-        if (n <= MAX_FAILURE_LINES) log("$what: ${e.reason()}")
+        if (n <= MAX_FAILURE_LINES) log("$what: $reason")
         else if (n == MAX_FAILURE_LINES + 1) log("$kind: further failures not logged")
     }
 
