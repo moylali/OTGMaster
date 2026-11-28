@@ -215,6 +215,18 @@ activity cannot move to another process while it owns that work, so:
       the dialog polls its state and the list through the door (`recoveryStart`,
       `recoveryState`, `recoveryFiles`, `recoveryThumbnail`, `recoveryCopy`, `recoveryCancel`,
       `recoveryClose`). The drive card asks the snapshot (`canRecover`), not the drive.
+      5b the backups (`BackupDoor`, `BackupJson`, tested; `BackupClient` on the screen side):
+      Manage backups, the drive's Backups and Back up dialogs, the progress, due and
+      recreate dialogs, the bell, Mount backup and the main screen's backup hooks read one
+      `BackupDoor.State` (jobs, runs, prompts, snapshot counts, which jobs lack a password,
+      a backup just mounted), read again when the engine announces a change on `backupsUri`.
+      They act by job id: run, verify, restore the latest, recreate, cancel, delay, snooze,
+      relink, remove, and the setup form's checks and create. What reads a drive or a
+      repository (mount, the password checks, Select existing, the target checks) runs in
+      the engine on the caller's thread, and the screens call it off their main thread. A
+      backup password crosses as a char array and is cleared on both sides; Show password
+      still makes the String the dialog displays. Left for the direct reads below: the log
+      lines the screens write themselves.
    6. *The process*: `MainActivity`, its dialogs and Report issue get `android:process=":ui"`;
       the provider, the services, the receivers and the benchmark stay in the default
       process. Then the acceptance tests above.

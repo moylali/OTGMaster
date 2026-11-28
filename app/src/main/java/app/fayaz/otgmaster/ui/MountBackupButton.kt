@@ -30,7 +30,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.fayaz.otgmaster.OtgMasterState
 import app.fayaz.otgmaster.R
-import app.fayaz.otgmaster.backup.BackupMounts
+import app.fayaz.otgmaster.engine.BackupClient
 import app.fayaz.otgmaster.backup.VolumeInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -38,13 +38,14 @@ import kotlinx.coroutines.withContext
 
 /**
  * Opens the Files picker for a folder holding a backup, and mounts it: with the saved password if
- * it is one of this phone's backups, otherwise after asking. A mount announces itself through
- * [BackupMounts.justMounted], and the main screen opens the slider on it. [onProblem] gets what
+ * it is one of this phone's backups, otherwise after asking. The engine does both (slice 5b). A
+ * mount announces itself in the backups' state (`justMountedId`), and the main screen opens the slider on it. [onProblem] gets what
  * went wrong, already logged.
  */
 @Composable
 fun MountBackupButton(onProblem: (String) -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    val backups = remember { BackupClient.get(context) }
     val scope = rememberCoroutineScope()
     // Opening a repository reads its index, which takes seconds on a slow drive with nothing else to see.
     var opening by remember { mutableStateOf(false) }
@@ -52,29 +53,25 @@ fun MountBackupButton(onProblem: (String) -> Unit, modifier: Modifier = Modifier
     var asking by remember { mutableStateOf<Uri?>(null) }
     var wrongPassword by remember { mutableStateOf(false) }
 
-    fun failed(folder: Uri, cause: Throwable) {
-        val name = VolumeInfo.displayPath(context, folder)
-        OtgMasterState.logFailure("backup-browse", "Could not mount the backup at $name", cause)
-        onProblem(context.getString(R.string.backups_mount_failed, name, cause.message ?: cause.javaClass.simpleName))
-    }
-
     val browse = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             .onFailure { OtgMasterState.logFailure("backup-grant", "Could not keep access to the chosen folder", it) }
         opening = true
         scope.launch {
-            val found = withContext(Dispatchers.IO) { BackupMounts.holdsBackup(context, uri) }
+            val found = withContext(Dispatchers.IO) { backups.holdsBackup(uri) }
             if (!found) {
                 OtgMasterState.log("No backup found at ${VolumeInfo.displayPath(context, uri)}")
                 onProblem(context.getString(R.string.backups_browse_none))
                 opening = false
                 return@launch
             }
-            withContext(Dispatchers.IO) { runCatching { BackupMounts.mountAsJob(context, uri) } }.fold(
-                { drive -> if (drive == null) { wrongPassword = false; asking = uri } },
-                { failed(uri, it) },
-            )
+            // One of this phone's backups mounts with its saved password; otherwise the password is asked.
+            when (val r = withContext(Dispatchers.IO) { backups.mountFolder(uri, null) }) {
+                BackupClient.FolderMount.Mounted -> Unit
+                BackupClient.FolderMount.NeedsPassword -> { wrongPassword = false; asking = uri }
+                is BackupClient.FolderMount.Failed -> onProblem(r.message)
+            }
             opening = false
         }
     }
@@ -97,10 +94,11 @@ fun MountBackupButton(onProblem: (String) -> Unit, modifier: Modifier = Modifier
                 TextButton(enabled = password.isNotEmpty() && !mounting, onClick = {
                     mounting = true
                     scope.launch {
-                        withContext(Dispatchers.IO) { runCatching { BackupMounts.mountFolder(context, folder, password) } }.fold(
-                            { drive -> if (drive != null) asking = null else wrongPassword = true },
-                            { failed(folder, it); asking = null },
-                        )
+                        when (val r = withContext(Dispatchers.IO) { backups.mountFolder(folder, password.toCharArray()) }) {
+                            BackupClient.FolderMount.Mounted -> asking = null
+                            BackupClient.FolderMount.NeedsPassword -> wrongPassword = true
+                            is BackupClient.FolderMount.Failed -> { onProblem(r.message); asking = null }
+                        }
                         mounting = false
                     }
                 }, modifier = Modifier.semantics { contentDescription = "backups_browse_mount" }) { Text(stringResource(R.string.backups_mount)) }

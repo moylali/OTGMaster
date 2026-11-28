@@ -65,7 +65,9 @@ import app.fayaz.otgmaster.ui.MountedEdgeSwipe
 import app.fayaz.otgmaster.ui.swipeLeftOpens
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -462,8 +464,7 @@ class MainActivity : AppCompatActivity() {
         enableEdgeToEdge()
         
         // Hourly: start due backups whose drives are mounted, remind about overdue ones.
-        runCatching { app.fayaz.otgmaster.backup.BackupScheduler.ensurePeriodic(this) }
-            .onFailure { OtgMasterState.logFailure("backup-scheduler", "Could not schedule the hourly backup check", it) }
+        backups.ensurePeriodic()
         // Once per process, not per onCreate: libaums keeps every registration (see DiskMounter).
         app.fayaz.otgmaster.disk.DiskMounter.ensureRegistered()
 
@@ -482,11 +483,12 @@ class MainActivity : AppCompatActivity() {
         // highlight, once this screen is the one being looked at.
         lifecycleScope.launch {
             repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
-                app.fayaz.otgmaster.backup.BackupMounts.justMounted.collect { drive ->
-                    if (drive == null) return@collect
-                    app.fayaz.otgmaster.backup.BackupMounts.announced()
-                    newlyMountedDriveIds.value = newlyMountedDriveIds.value + drive.id
-                    pendingToastMountNames.add(drive.name)
+                // Once per mount: other changes can arrive before the engine has heard "announced".
+                backups.state.map { it.justMountedId to it.justMountedName }.distinctUntilChanged().collect { (id, name) ->
+                    if (id == null) return@collect
+                    backups.announced()
+                    newlyMountedDriveIds.value = newlyMountedDriveIds.value + id
+                    pendingToastMountNames.add(name ?: id)
                     toastMountHandler.removeCallbacks(toastMountRunnable)
                     toastMountHandler.postDelayed(toastMountRunnable, 300L)
                     updateMountedDrives()
@@ -560,7 +562,7 @@ class MainActivity : AppCompatActivity() {
         readOnlyChoices.value = sharedPreferences.getStringSet(PREF_READ_ONLY_CHOICES, emptySet()).orEmpty()
             .mapNotNull { e -> e.substringBeforeLast('|', "").takeIf { it.isNotEmpty() }?.let { it to e.endsWith("|1") } }
             .toMap()
-        app.fayaz.otgmaster.backup.BackupPrompts.handleIntent(this, intent)
+        backupNotificationTap(intent)
         handleOpenMounted(intent)
 
         setContent {
@@ -738,7 +740,7 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        app.fayaz.otgmaster.backup.BackupPrompts.handleIntent(this, intent)
+        backupNotificationTap(intent)
         handleOpenMounted(intent)
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             usbWaitSince = 0L
@@ -762,7 +764,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-        app.fayaz.otgmaster.backup.BackupPrompts.mainVisible = false
+        backups.setMainVisible(false)
         if (screenAttached) engine.screenResumed(screenToken, false)
         super.onPause()
     }
@@ -770,7 +772,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (screenAttached) engine.screenResumed(screenToken, true)
-        app.fayaz.otgmaster.backup.BackupPrompts.mainVisible = true
+        backups.setMainVisible(true)
         // On screen: a plug-in notice has done its job, whichever way the user got here.
         app.fayaz.otgmaster.usb.UsbPlugInReceiver.cancel(this)
         // Manage backups, on top of this screen, mounts and unmounts backups: show their cards.
@@ -1275,6 +1277,20 @@ class MainActivity : AppCompatActivity() {
     private fun live(d: app.fayaz.otgmaster.engine.DriveSnapshot): MountedDrive? = OtgMasterState.mountedDrives.firstOrNull { it.id == d.id }
 
     private val engine by lazy { app.fayaz.otgmaster.engine.OtgEngineClient(this) }
+    private val backups by lazy { app.fayaz.otgmaster.engine.BackupClient.get(this) }
+
+    /** What a tap on a backup notification asked for, sent to the engine once: the extras are removed. */
+    private fun backupNotificationTap(intent: Intent?) {
+        val i = intent ?: return
+        val n = app.fayaz.otgmaster.backup.BackupNotifications
+        val progress = i.getStringExtra(n.EXTRA_PROGRESS_JOB)
+        val corrupt = i.getStringExtra(n.EXTRA_CORRUPT_JOB)
+        val due = i.getStringExtra(n.EXTRA_DUE_JOB)
+        if (progress == null && corrupt == null && due == null) return
+        val later = i.getBooleanExtra(n.EXTRA_DUE_LATER, false)
+        listOf(n.EXTRA_PROGRESS_JOB, n.EXTRA_CORRUPT_JOB, n.EXTRA_DUE_JOB).forEach(i::removeExtra)
+        backups.notificationTap(progress, corrupt, due, later)
+    }
 
     private fun updateMountedDrives() {
         val drives = OtgMasterState.mountedDrives.toList()
@@ -1712,7 +1728,7 @@ fun OtgMasterApp(
     var enableBackupsFor by remember { mutableStateOf<app.fayaz.otgmaster.engine.DriveSnapshot?>(null) }
     var recoveryTarget by remember { mutableStateOf<app.fayaz.otgmaster.engine.DriveSnapshot?>(null) }
     recoveryTarget?.let { d -> app.fayaz.otgmaster.ui.RecoveryDialog(d, onDismiss = { recoveryTarget = null }) }
-    val backupJobs by app.fayaz.otgmaster.backup.JobStore.get(androidx.compose.ui.platform.LocalContext.current).jobs.collectAsState()
+    val backupJobs = app.fayaz.otgmaster.engine.BackupClient.get(androidx.compose.ui.platform.LocalContext.current).state.collectAsState().value.jobs
     backupTarget?.let { d ->
         app.fayaz.otgmaster.ui.BackupSetupDialog(d.id, d.name, onDismiss = { backupTarget = null })
     }

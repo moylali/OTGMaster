@@ -51,6 +51,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -68,12 +69,10 @@ import app.fayaz.otgmaster.R
 import app.fayaz.otgmaster.applySystemBarAppearance
 import app.fayaz.otgmaster.backup.BackupExecutor
 import app.fayaz.otgmaster.backup.BackupJob
-import app.fayaz.otgmaster.backup.BackupMounts
 import app.fayaz.otgmaster.backup.BackupPrompts
 import app.fayaz.otgmaster.backup.BackupRunner
-import app.fayaz.otgmaster.backup.BackupSecrets
 import app.fayaz.otgmaster.backup.Format
-import app.fayaz.otgmaster.backup.JobStore
+import app.fayaz.otgmaster.engine.BackupClient
 import app.fayaz.otgmaster.backup.JobType
 import app.fayaz.otgmaster.backup.RunRecord
 import app.fayaz.otgmaster.backup.RunStatus
@@ -146,9 +145,9 @@ class BackupsActivity : androidx.fragment.app.FragmentActivity() {
 @Composable
 private fun Schedules() {
     val context = LocalContext.current
-    val store = remember { JobStore.get(context) }
-    val allJobs by store.jobs.collectAsState()
-    store.revision.collectAsState().value // recompose on history changes
+    val backups = remember { BackupClient.get(context) }
+    val state by backups.state.collectAsState()
+    val allJobs = state.jobs
     // A manual backup has no schedule: it lives in History.
     val jobs = allJobs.filterNot { it.schedule.isManual }
     val actions = rememberJobActions(onMounted = { (context as? android.app.Activity)?.finish() })
@@ -199,13 +198,11 @@ private fun Schedules() {
                         BackupEnds(job)
                         JobStatusLine(job, reachable?.contains(job.id))
                         BackupFrequencyPicker(job.schedule.intervalHours, "backup_interval_${job.name}") { h ->
-                            store.update(job.id) { it.copy(schedule = it.schedule.copy(intervalHours = h, autoRun = true)) }
+                            backups.setInterval(job.id, h)
                         }
                         Text(stringResource(R.string.backup_last_success, Format.ago(job.lastSuccessAt)), style = MaterialTheme.typography.bodySmall)
                         job.lastMessage?.let { Text("${job.lastStatus?.lowercase() ?: ""}: $it", style = MaterialTheme.typography.bodySmall) }
-                        val snaps = store.snapshots(job.id)
-                        if (snaps.isNotEmpty()) Text(stringResource(R.string.backup_snapshots, snaps.size, Format.dateTime(snaps.last().time)),
-                            style = MaterialTheme.typography.bodySmall)
+                        SnapshotsLine(state.snapshots[job.id])
                         JobActionsRow(job, actions)
                     }
                 }
@@ -217,11 +214,18 @@ private fun Schedules() {
 @Composable
 private fun History() {
     val context = LocalContext.current
-    val store = remember { JobStore.get(context) }
-    val jobs by store.jobs.collectAsState()
-    val revision by store.revision.collectAsState()
-    val runs = remember(jobs, revision) {
-        jobs.flatMap { j -> store.history(j.id).map { j to it } }.sortedByDescending { it.second.startedAt }
+    val backups = remember { BackupClient.get(context) }
+    val state by backups.state.collectAsState()
+    val jobs = state.jobs
+    // Read again when a run is added; the engine sends every job's, newest first.
+    val history by produceState<List<RunRecord>?>(null, state.revision, jobs) {
+        value = withContext(Dispatchers.IO) { backups.history() }
+    }
+    // Nothing until the first read, rather than "no backups have run" for a moment.
+    val loaded = history ?: return
+    val runs = remember(loaded, jobs) {
+        val byId = jobs.associateBy { it.id }
+        loaded.mapNotNull { r -> byId[r.jobId]?.let { it to r } }
     }
     val actions = rememberJobActions(onMounted = { (context as? android.app.Activity)?.finish() })
     if (runs.isEmpty()) {
