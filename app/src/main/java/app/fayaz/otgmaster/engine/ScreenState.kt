@@ -70,6 +70,13 @@ object ScreenStateDoor {
     fun changes(scope: CoroutineScope): Flow<Unit> {
         if (!started) {
             started = true
+            // The objects holding the states are created here, outside any snapshot, and the
+            // global snapshot is advanced so the flows' snapshots can read them. The provider
+            // starts this before Application.onCreate, so the first touch of MountCoordinator
+            // used to come from inside snapshotFlow's read-only snapshot: states created there
+            // are "created after the snapshot was taken", and reading them threw at process start.
+            current()
+            Snapshot.sendApplyNotifications()
             val main = Handler(android.os.Looper.getMainLooper())
             val pending = java.util.concurrent.atomic.AtomicBoolean(false)
             Snapshot.registerGlobalWriteObserver {
