@@ -15,6 +15,7 @@ import android.os.Looper
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import app.fayaz.otgmaster.MainActivity
+import app.fayaz.otgmaster.engine.ScreenRelay
 import app.fayaz.otgmaster.OtgMasterState
 import app.fayaz.otgmaster.R
 import app.fayaz.otgmaster.mtp.MtpSession
@@ -29,7 +30,8 @@ import app.fayaz.otgmaster.mtp.MtpSession
  * from the background, so a notification is the one thing it may do: tap it after unlock.
  *
  * Android has no API that says whether this app is the default for a device, so the outcome
- * decides: if MainActivity was started for this plug-in or is on screen within [WAIT_MS], no
+ * decides: if a screen was started for this plug-in or is on screen within [WAIT_MS] (the engine's
+ * ScreenRelay knows, whichever process the screen runs in), no
  * notification; if not, one. A manifest receiver gets these broadcasts even with the app
  * closed (they are exempt from Android 8's implicit-broadcast limits).
  */
@@ -48,7 +50,7 @@ class UsbPlugInReceiver : BroadcastReceiver() {
                 val pending = goAsync()
                 Handler(Looper.getMainLooper()).postDelayed({
                     try {
-                        if (!MainActivity.handledSince(pluggedAt)) show(app, UsbDeviceDescriber.friendlyName(device, 0))
+                        if (!ScreenRelay.handledSince(pluggedAt)) show(app, UsbDeviceDescriber.friendlyName(device, 0))
                     } finally {
                         pending.finish()
                     }

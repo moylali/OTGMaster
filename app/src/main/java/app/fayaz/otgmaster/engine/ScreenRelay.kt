@@ -22,6 +22,9 @@ object ScreenRelay : MountCoordinator.Screen {
     private var token: String? = null
     private val queue = ArrayList<ScreenEvent>()
     @Volatile private var resumed = false
+    @Volatile private var started = false
+    /** When Android last started a screen for a USB plug-in (elapsedRealtime, the same clock in every process). */
+    @Volatile private var usbLaunchAt = 0L
 
     fun init(context: Context) { appContext = context.applicationContext }
 
@@ -55,6 +58,7 @@ object ScreenRelay : MountCoordinator.Screen {
             this.token = null
             queue.clear()
             resumed = false
+            started = false
         }
         if (MountCoordinator.screen === this) MountCoordinator.screen = null
         if (app.fayaz.otgmaster.OtgMasterState.logSink === logSink) app.fayaz.otgmaster.OtgMasterState.logSink = null
@@ -63,6 +67,21 @@ object ScreenRelay : MountCoordinator.Screen {
     fun setResumed(token: String, resumed: Boolean) {
         synchronized(lock) { if (this.token == token) this.resumed = resumed }
     }
+
+    /** The attached screen is started (visible) or stopped; it hears plug-ins through the engine's receiver. */
+    fun setStarted(token: String, started: Boolean) {
+        synchronized(lock) { if (this.token == token) this.started = started }
+    }
+
+    /** Android started a screen for a USB plug-in (it is the default app for the drive). */
+    fun usbLaunch() { usbLaunchAt = android.os.SystemClock.elapsedRealtime() }
+
+    /**
+     * Whether a plug-in at [pluggedAt] reached the app: Android started a screen for the drive (the
+     * start can come just before the broadcast), or one is on screen. UsbPlugInReceiver posts its
+     * notification when neither. The screen's own flags (5f): from ":ui" its statics are another process's.
+     */
+    fun handledSince(pluggedAt: Long): Boolean = started || usbLaunchAt >= pluggedAt - 5_000
 
     /** The events queued for [token] since it last asked, oldest first; none for a screen not attached. */
     fun take(token: String): List<ScreenEvent> = synchronized(lock) {

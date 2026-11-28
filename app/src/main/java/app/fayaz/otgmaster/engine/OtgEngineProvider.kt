@@ -87,6 +87,8 @@ class OtgEngineProvider : ContentProvider() {
             M_ATTACH_SCREEN -> onMain { ScreenRelay.attach(arg!!, extras?.getBoolean(K_RESUMED) == true) }
             M_DETACH_SCREEN -> onMain { ScreenRelay.detach(arg!!) }
             M_SCREEN_RESUMED -> ScreenRelay.setResumed(arg!!, extras?.getBoolean(K_RESUMED) == true)
+            M_SCREEN_STARTED -> ScreenRelay.setStarted(arg!!, extras?.getBoolean(K_RESUMED) == true)
+            M_USB_LAUNCH -> ScreenRelay.usbLaunch()
             M_SCREEN_EVENTS -> out.putString(K_EVENTS, ScreenEvent.encode(ScreenRelay.take(arg!!)))
             M_LOG -> OtgMasterState.log(arg!!)
             // The settings the engine reads (5d): written in its process.
@@ -299,6 +301,7 @@ class OtgEngineProvider : ContentProvider() {
         const val M_RECOVERY_COPY = "recoveryCopy"
         const val M_SPACE = "space"; const val M_SUGGESTED_LABEL = "suggestedLabel"
         const val M_ENSURE_SERVICE = "ensureService"; const val M_RELEASE_IDLE = "releaseIdle"
+        const val M_SCREEN_STARTED = "screenStarted"; const val M_USB_LAUNCH = "usbLaunch"
         const val M_SCREEN_STATE = "screenState"; const val M_SCREEN_TAKEOVER = "screenTakeover"
         const val M_USB_ATTACHED = "usbAttached"; const val M_CLEAR_EJECTED = "clearEjected"
         const val M_DISMISS_DISCONNECTED = "dismissDisconnected"
@@ -571,6 +574,14 @@ class OtgEngineClient(context: Context) {
 
     /** The label Format and Encrypt start with (the volume's own, read from the drive): off the main thread. */
     fun suggestedLabel(driveId: String): String? = call(OtgEngineProvider.M_SUGGESTED_LABEL, driveId).getString(OtgEngineProvider.K_LABEL)
+
+    /** This screen is started (visible) or stopped, for the plug-in notice (5f). */
+    fun screenStarted(token: String, started: Boolean) {
+        call(OtgEngineProvider.M_SCREEN_STARTED, token, Bundle().apply { putBoolean(OtgEngineProvider.K_RESUMED, started) })
+    }
+
+    /** Android started this screen for a USB plug-in. */
+    fun usbLaunch() { call(OtgEngineProvider.M_USB_LAUNCH) }
 
     /** A new screen takes over from any before it; see [OtgEngineProvider.M_SCREEN_TAKEOVER]. */
     fun screenTakeover() { call(OtgEngineProvider.M_SCREEN_TAKEOVER) }
