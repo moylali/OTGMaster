@@ -215,9 +215,7 @@ class MainActivity : AppCompatActivity() {
         /** Set by the hint's "Don't show again": it never shows, on close or on open. */
         const val PREF_SLIDER_HINT_OFF = "slider_hint_off"
         private const val PREF_USB_ACCESS = "usb_access_mode"
-        private const val PREF_KNOWN_VOLUMES = "known_removable_volumes"
         /** Debug builds only: answers "did Android mount it?", which an emulator cannot show. */
-        private const val PREF_TEST_ANDROID_HOLDS = "test_android_holds_usb"
         private const val PREF_READ_ONLY_CHOICES = "read_only_partitions"
     }
 
@@ -238,10 +236,11 @@ class MainActivity : AppCompatActivity() {
     // ── USB access and Eject ──────────────────────────────────────────────────
     private val usbAccessMode = mutableStateOf(app.fayaz.otgmaster.usb.UsbAccessMode.ALWAYS)
     /** Why an attached drive is not being opened, as a string resource; null if it is. */
-    private val usbHint = mutableStateOf<Int?>(null)
+    private val usbHint get() = app.fayaz.otgmaster.engine.MountCoordinator.usbHint
     private val usbScanWarning = mutableStateOf(false)
-    private var usbWaitSince = 0L
-    private var usbWaitJob: kotlinx.coroutines.Job? = null
+    private var usbWaitSince: Long
+        get() = app.fayaz.otgmaster.engine.MountCoordinator.usbWaitSince
+        set(v) { app.fayaz.otgmaster.engine.MountCoordinator.usbWaitSince = v }
     /** A drive whose Eject would take other partitions with it, while that is asked. */
     private val ejectConfirm = mutableStateOf<MountedDrive?>(null)
     /** The device whose "transfer in progress" dialog is up. */
@@ -1076,9 +1075,7 @@ class MainActivity : AppCompatActivity() {
         // Drop any opened, not-yet-mounted device that is no longer attached.
         app.fayaz.otgmaster.engine.MountCoordinator.dropStaleConnections(devices)
         if (devices.none { UsbDeviceDescriber.isMassStorageDevice(it) } && !java.io.File("/dev/block/sda").canRead()) {
-            sharedPreferences.edit().putStringSet(PREF_KNOWN_VOLUMES,
-                app.fayaz.otgmaster.usb.UsbAccess.removableVolumes(this)).apply()
-            usbHint.value = null
+            app.fayaz.otgmaster.engine.MountCoordinator.rememberAndroidVolumes()
         }
 
         app.fayaz.otgmaster.engine.MountCoordinator.reofferPartlyMounted()
@@ -1226,7 +1223,7 @@ class MainActivity : AppCompatActivity() {
                 // The engine opens and probes (2b step 2, slice 3); the screen applies the result.
                 val run = try {
                     app.fayaz.otgmaster.engine.MountCoordinator.openAndProbe(excludeKeys,
-                        sharedPreferences.getStringSet(PREF_KNOWN_VOLUMES, emptySet()).orEmpty(),
+                        app.fayaz.otgmaster.engine.MountCoordinator.knownVolumes(),
                         _deviceCandidates.value.size)
                 } catch (e: Exception) {
                     e.printStackTrace()
@@ -1470,37 +1467,11 @@ class MainActivity : AppCompatActivity() {
 
     // ── USB access and Eject ──────────────────────────────────────────────────
 
-    /** Whether the USB access setting lets the app open attached drives now, and says why not. */
-    private fun mayOpenDrives(userScan: Boolean): Boolean {
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (usbWaitSince == 0L) usbWaitSince = now
-        val decision = app.fayaz.otgmaster.usb.UsbAccess.decide(usbAccessMode.value, userScan, now - usbWaitSince) { androidHoldsUsb() }
-        val hint = when (decision) {
-            app.fayaz.otgmaster.usb.UsbAccess.Decision.OPEN -> null
-            app.fayaz.otgmaster.usb.UsbAccess.Decision.WAIT -> R.string.usb_hint_waiting
-            app.fayaz.otgmaster.usb.UsbAccess.Decision.LEAVE_UNTIL_SCAN -> R.string.usb_hint_manual
-            app.fayaz.otgmaster.usb.UsbAccess.Decision.LEFT_WITH_ANDROID -> R.string.usb_hint_android
-        }
-        if (hint != null && hint != usbHint.value) appendLog(getString(hint))
-        usbHint.value = hint
-        if (decision == app.fayaz.otgmaster.usb.UsbAccess.Decision.WAIT && usbWaitJob?.isActive != true) {
-            usbWaitJob = lifecycleScope.launch {
-                delay(app.fayaz.otgmaster.usb.UsbAccess.ANDROID_WAIT_MS - (now - usbWaitSince) + 100)
-                refreshDevices()
-            }
-        }
-        return decision == app.fayaz.otgmaster.usb.UsbAccess.Decision.OPEN
-    }
+    /** Whether the USB access setting lets the app open attached drives now; the engine decides (slice 3e). */
+    private fun mayOpenDrives(userScan: Boolean): Boolean =
+        app.fayaz.otgmaster.engine.MountCoordinator.mayOpenDrives(usbAccessMode.value, userScan)
 
-    private fun androidHoldsUsb(): Boolean {
-        if (BuildConfig.DEBUG && sharedPreferences.contains(PREF_TEST_ANDROID_HOLDS)) {
-            return sharedPreferences.getBoolean(PREF_TEST_ANDROID_HOLDS, false)
-        }
-        return app.fayaz.otgmaster.usb.UsbAccess.androidHolds(
-            app.fayaz.otgmaster.usb.UsbAccess.removableVolumes(this),
-            sharedPreferences.getStringSet(PREF_KNOWN_VOLUMES, emptySet()).orEmpty(),
-        )
-    }
+    private fun androidHoldsUsb(): Boolean = app.fayaz.otgmaster.engine.MountCoordinator.androidHoldsUsb()
 
     /** Scan USB devices: takes attached drives whatever the setting says, after a warning if Android has one. */
     private fun scanTapped(confirmed: Boolean = false) {
