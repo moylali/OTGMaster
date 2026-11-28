@@ -1124,7 +1124,8 @@ object MountCoordinator {
      * the disk closed again, if the partition table cannot be read.
      */
     fun probeQemu(sda: java.io.File): app.fayaz.otgmaster.UsbDeviceCandidate {
-        val device = app.fayaz.otgmaster.block.FileBlockDevice(sda)
+        // Write-through, so pulling the drive in a test loses nothing a write had returned for.
+        val device = app.fayaz.otgmaster.block.FileBlockDevice(sda, writeThrough = true)
         val (all, plain, unlockable) = try { probe(device) } catch (e: Exception) { device.close(); throw e }
         openedDevices[QEMU_DEVICE_KEY] = device
         return app.fayaz.otgmaster.UsbDeviceCandidate(QEMU_DEVICE_KEY, appContext.getString(R.string.qemu_test_disk_label),
