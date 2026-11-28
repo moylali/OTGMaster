@@ -277,7 +277,7 @@ class MainActivity : AppCompatActivity() {
 
     // Debounce buffer: collects hub devices that arrive in rapid succession so they
     // all go into a single biometric prompt rather than triggering separate ones.
-    private val pendingAutoMountDevices = mutableListOf<UsbDeviceCandidate>()
+    private val pendingAutoMountDevices = mutableListOf<app.fayaz.otgmaster.engine.DeviceSnapshot>()
     private val autoMountDebounceHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val autoMountDebounceRunnable = Runnable {
         val batch = pendingAutoMountDevices.toList()
@@ -434,15 +434,6 @@ class MainActivity : AppCompatActivity() {
         refreshDevices()
     }
 
-    /**
-     * What the screen forgets of a USB device going away; MountCoordinator.usbGone does the rest
-     * for the stored keys [matches] accepts, then re-probes.
-     */
-    private fun onUsbDetaching(detached: UsbDevice?, matches: ((String) -> Boolean)?) {
-        usbWaitSince = 0L
-        // The busy dialogs follow the engine's pending Ejects and Unmounts, which it drops.
-    }
-
     /** This instance closed itself in onCreate, before registering anything; see there. */
     private var duplicate = false
 
@@ -525,22 +516,12 @@ class MainActivity : AppCompatActivity() {
             else OtgMasterState.appScope.launch(Dispatchers.Main) { appendLog(line) }
         }
         OtgMasterState.logSink = installedLogSink
-        // What the engine shows on this screen while it is the live one.
-        installedScreen = object : app.fayaz.otgmaster.engine.MountCoordinator.Screen {
-            override fun toast(message: String, ok: Boolean) { toastState.value = Pair(message, ok) }
-            override fun drivesChanged() = updateMountedDrives()
-            override fun devicesChanged() = refreshDevices()
-            override val isResumed: Boolean
-                get() = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
-            override fun usbAttached(device: UsbDevice?) = onUsbAttached()
-            override fun usbDetaching(device: UsbDevice?, matches: ((String) -> Boolean)?) = onUsbDetaching(device, matches)
-            override fun drivesMounted(ids: List<String>, names: List<String>) = onDrivesMounted(ids, names)
-            override fun autoMountWanted(devices: List<UsbDeviceCandidate>) = queueAutoMountPrompt(devices)
-            // Unlocked: a refresh deferred at the lock screen runs now (see onWindowFocusChanged).
-            override fun userPresent() { if (refreshWaitsForScreen) refreshDevices() }
-            override fun hiddenProtectionTriggered(volumeName: String) = onHiddenProtectionTriggered(volumeName)
-        }
-        app.fayaz.otgmaster.engine.MountCoordinator.screen = installedScreen
+        // What the engine tells this screen while it is the live one arrives as events through
+        // the door (slice 4h); the observer is registered before the screen attaches.
+        contentResolver.registerContentObserver(
+            app.fayaz.otgmaster.engine.OtgEngineProvider.eventsUri(this), false, screenEventsObserver)
+        engine.attachScreen(screenToken, resumed = false)
+        screenAttached = true
 
         installedUnmountAll = {
             // Timed because an unmount on a Huawei P20 Lite took over 90s to be
@@ -810,11 +791,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         app.fayaz.otgmaster.backup.BackupPrompts.mainVisible = false
+        if (screenAttached) engine.screenResumed(screenToken, false)
         super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
+        if (screenAttached) engine.screenResumed(screenToken, true)
         app.fayaz.otgmaster.backup.BackupPrompts.mainVisible = true
         // On screen: a plug-in notice has done its job, whichever way the user got here.
         app.fayaz.otgmaster.usb.UsbPlugInReceiver.cancel(this)
@@ -841,7 +824,28 @@ class MainActivity : AppCompatActivity() {
     private var installedUnmountAll: (() -> Unit)? = null
     private var installedDetachRequest: ((String) -> Unit)? = null
     private var installedLogSink: ((String) -> Unit)? = null
-    private var installedScreen: app.fayaz.otgmaster.engine.MountCoordinator.Screen? = null
+    /** This instance's name to the engine, so a successor's events are not taken by it. */
+    private val screenToken = java.util.UUID.randomUUID().toString()
+    private var screenAttached = false
+    private val screenEventsObserver = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) = takeScreenEvents()
+    }
+
+    /** Handles what the engine has told this screen since it last asked, in order. */
+    private fun takeScreenEvents() {
+        if (!screenAttached) return
+        for (e in engine.screenEvents(screenToken)) when (e) {
+            is app.fayaz.otgmaster.engine.ScreenEvent.Toast -> toastState.value = Pair(e.message, e.ok)
+            app.fayaz.otgmaster.engine.ScreenEvent.DrivesChanged -> updateMountedDrives()
+            app.fayaz.otgmaster.engine.ScreenEvent.DevicesChanged -> refreshDevices()
+            app.fayaz.otgmaster.engine.ScreenEvent.UsbAttached -> onUsbAttached()
+            // Unlocked: a refresh deferred at the lock screen runs now (see onWindowFocusChanged).
+            app.fayaz.otgmaster.engine.ScreenEvent.UserPresent -> if (refreshWaitsForScreen) refreshDevices()
+            is app.fayaz.otgmaster.engine.ScreenEvent.HiddenProtection -> onHiddenProtectionTriggered(e.volumeName)
+            is app.fayaz.otgmaster.engine.ScreenEvent.DrivesMounted -> onDrivesMounted(e.ids, e.names)
+            is app.fayaz.otgmaster.engine.ScreenEvent.AutoMount -> queueAutoMountPrompt(e.devices)
+        }
+    }
 
     override fun onDestroy() {
         if (duplicate) { super.onDestroy(); return }
@@ -858,8 +862,11 @@ class MainActivity : AppCompatActivity() {
         val successor = liveActivity?.get()?.takeIf { it !== this }
         if (liveActivity?.get() === this) liveActivity = null
         if (OtgMasterState.logSink === installedLogSink) OtgMasterState.logSink = null
-        if (app.fayaz.otgmaster.engine.MountCoordinator.screen === installedScreen) app.fayaz.otgmaster.engine.MountCoordinator.screen = null
-        installedScreen = null
+        if (screenAttached) {
+            contentResolver.unregisterContentObserver(screenEventsObserver)
+            engine.detachScreen(screenToken)
+            screenAttached = false
+        }
         if (OtgMasterState.mountRequest === installedMountRequest) OtgMasterState.mountRequest = null
         if (OtgMasterState.unmountAllRequest === installedUnmountAll) OtgMasterState.unmountAllRequest = null
         if (OtgMasterState.detachRequest === installedDetachRequest) OtgMasterState.detachRequest = null
@@ -1539,13 +1546,13 @@ class MainActivity : AppCompatActivity() {
      * The engine would auto mount [devices]. Drives on a hub arrive in quick succession, so they
      * are gathered for a moment and share one prompt.
      */
-    private fun queueAutoMountPrompt(devices: List<UsbDeviceCandidate>) {
+    private fun queueAutoMountPrompt(devices: List<app.fayaz.otgmaster.engine.DeviceSnapshot>) {
         pendingAutoMountDevices.addAll(devices)
         autoMountDebounceHandler.removeCallbacks(autoMountDebounceRunnable)
         autoMountDebounceHandler.postDelayed(autoMountDebounceRunnable, 400L)
     }
 
-    private fun showAutoMountPrompt(devices: List<UsbDeviceCandidate>) {
+    private fun showAutoMountPrompt(devices: List<app.fayaz.otgmaster.engine.DeviceSnapshot>) {
         if (isAutoMountPromptShowing) {
             // A prompt is already up for another device; do not strand these.
             restoreDeferredCandidates()
