@@ -245,3 +245,13 @@ activity cannot move to another process while it owns that work, so:
    6. *The process*: `MainActivity`, its dialogs and Report issue get `android:process=":ui"`;
       the provider, the services, the receivers and the benchmark stay in the default
       process. Then the acceptance tests above.
+      **Keep the engine's process awake.** Found on the OnePlus 7 (2026-11-28): the mount
+      request's broadcast started the process with no screen, and Android's cached-app
+      freezer froze it about ten seconds into a LUKS1 key derivation ("freezing 20242"). It
+      sat frozen until a screen opened four minutes later, because MountedDriveService starts
+      only once a drive has mounted. After the split, every unlock the form starts runs in
+      a process with no activity of its own. A door call holds the provider only for the
+      call, so between calls the engine can drop to cached and freeze mid-unlock. So the
+      screen binds a service in the engine process for as long as it is alive, which gives
+      the engine the screen's importance. MountedDriveService (or a foreground notice) is
+      also held while an unlock, Format, Encrypt or backup runs with no screen.
