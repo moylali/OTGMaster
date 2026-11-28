@@ -33,6 +33,25 @@ to a row here.
 
 ---
 
+## 2026-11-28: settings and the session pre-fill through the door (5d, 5e), OnePlus 7, Drive 4
+
+`arch/otg-2b-4f` at `672bd1f`, **debug** (SHA-256 `a226dc99…`, matched). Same phone and drive.
+
+| Step | Result |
+|---|---|
+| Settings, Auto mount on (`setAutoMount`) | `auto_mount` true in the engine's `otgmaster_prefs.xml` |
+| Partition 1 unlocked from the form with Drive 4's password | mounted; "Auto mount credentials saved for PNY USB 3.2.1 FD." |
+| Unmount from the card | Drives (0); "unmounted securely" |
+| The form for Partition 1 | no password field (saved credentials: quick unlock), as before the change |
+| Partition 1's "Mount this partition read-only" switched on, then off (`setReadOnlyChoice`) | the engine wrote `…@2048\|1`, then `…@2048\|0` |
+| Auto mount off | `auto_mount` false; the saved and the session credentials cleared |
+
+**Not checked on hardware:** the session pre-fill itself. It shows only when a partition has session
+credentials and no saved ones, and here clearing one clears both. Quick unlock needs the
+phone's pattern. The E2E credential cases cover both.
+
+**Written to the drive:** nothing (Partition 1 mounts read-only).
+
 ## 2026-11-28: the screen's direct reads through the door (5c, 5d), OnePlus 7, Drive 4
 
 `arch/otg-2b-4f`, **debug** builds. OnePlus 7 (GM1901, LineageOS 23.2, Android 16) over Tailscale,
