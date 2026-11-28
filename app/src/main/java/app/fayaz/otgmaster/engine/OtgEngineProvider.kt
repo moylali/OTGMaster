@@ -89,6 +89,15 @@ class OtgEngineProvider : ContentProvider() {
             M_SCREEN_RESUMED -> ScreenRelay.setResumed(arg!!, extras?.getBoolean(K_RESUMED) == true)
             M_SCREEN_EVENTS -> out.putString(K_EVENTS, ScreenEvent.encode(ScreenRelay.take(arg!!)))
             M_LOG -> OtgMasterState.log(arg!!)
+            // The settings the engine reads (5d): written in its process.
+            M_SETTINGS -> {
+                out.putBoolean(K_AUTO_MOUNT, MountCoordinator.autoMountOn())
+                out.putBoolean(K_READ_ONLY, MountCoordinator.readOnlyDefault())
+                out.putStringArrayList(K_CHOICES, ArrayList(MountCoordinator.readOnlyChoices()))
+            }
+            M_SET_AUTO_MOUNT -> MountCoordinator.setAutoMount(extras!!.getBoolean(K_AUTO_MOUNT))
+            M_SET_READ_ONLY_DEFAULT -> MountCoordinator.setReadOnlyDefault(extras!!.getBoolean(K_READ_ONLY))
+            M_SET_READ_ONLY_CHOICE -> MountCoordinator.setReadOnlyChoice(arg!!, extras!!.getLong(K_START), extras.getBoolean(K_READ_ONLY))
             M_LOG_FAILURE -> OtgMasterState.logFailure(extras!!.getString(K_KIND)!!, arg!!, extras.getString(K_REASON)!!)
             M_ANDROID_HOLDS_USB -> out.putBoolean(K_RESULT, MountCoordinator.androidHoldsUsb())
             M_CLEAR_LOG -> OtgMasterState.clearLogHistory()
@@ -285,6 +294,9 @@ class OtgEngineProvider : ContentProvider() {
         const val M_USB_ATTACHED = "usbAttached"; const val M_CLEAR_EJECTED = "clearEjected"
         const val M_DISMISS_DISCONNECTED = "dismissDisconnected"
         const val M_LOG_FAILURE = "logFailure"; const val M_ANDROID_HOLDS_USB = "androidHoldsUsb"
+        const val M_SETTINGS = "settings"; const val M_SET_AUTO_MOUNT = "setAutoMount"
+        const val M_SET_READ_ONLY_DEFAULT = "setReadOnlyDefault"; const val M_SET_READ_ONLY_CHOICE = "setReadOnlyChoice"
+        const val K_CHOICES = "choices"
         const val K_KIND = "kind"; const val K_REASON = "reason"
         const val K_FROM_INTENT = "fromIntent"
         const val K_CAPACITY = "capacity"; const val K_FREE = "free"
@@ -373,6 +385,27 @@ class OtgEngineClient(context: Context) {
     fun logFailure(kind: String, what: String, e: Throwable) {
         call(OtgEngineProvider.M_LOG_FAILURE, what, Bundle().apply {
             putString(OtgEngineProvider.K_KIND, kind); putString(OtgEngineProvider.K_REASON, app.fayaz.otgmaster.reasonOf(e))
+        })
+    }
+
+    /** The settings the engine reads: Auto mount, Read-only mode, and each partition's own read-only choice. */
+    class Settings(val autoMount: Boolean, val readOnlyDefault: Boolean, val readOnlyChoices: Map<String, Boolean>)
+
+    fun settings(): Settings = call(OtgEngineProvider.M_SETTINGS).let { b ->
+        Settings(b.getBoolean(OtgEngineProvider.K_AUTO_MOUNT), b.getBoolean(OtgEngineProvider.K_READ_ONLY),
+            b.getStringArrayList(OtgEngineProvider.K_CHOICES).orEmpty()
+                .mapNotNull { e -> e.substringBeforeLast('|', "").takeIf { it.isNotEmpty() }?.let { it to e.endsWith("|1") } }.toMap())
+    }
+
+    fun setAutoMount(on: Boolean) { call(OtgEngineProvider.M_SET_AUTO_MOUNT, null, Bundle().apply { putBoolean(OtgEngineProvider.K_AUTO_MOUNT, on) }) }
+
+    fun setReadOnlyDefault(on: Boolean) {
+        call(OtgEngineProvider.M_SET_READ_ONLY_DEFAULT, null, Bundle().apply { putBoolean(OtgEngineProvider.K_READ_ONLY, on) })
+    }
+
+    fun setReadOnlyChoice(deviceKey: String, startBlock: Long, readOnly: Boolean) {
+        call(OtgEngineProvider.M_SET_READ_ONLY_CHOICE, deviceKey, Bundle().apply {
+            putLong(OtgEngineProvider.K_START, startBlock); putBoolean(OtgEngineProvider.K_READ_ONLY, readOnly)
         })
     }
 

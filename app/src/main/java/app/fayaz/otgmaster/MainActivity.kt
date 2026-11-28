@@ -163,7 +163,6 @@ class MainActivity : AppCompatActivity() {
          * [app.fayaz.otgmaster.usb.UsbPlugInReceiver] posts its notification when neither.
          */
         fun handledSince(pluggedAt: Long): Boolean = started || attachLaunchAt >= pluggedAt - 5_000
-        private const val PREF_READ_ONLY_DEFAULT = "read_only_default"
         private const val PREF_BACKUPS_HIDDEN = "backups_hidden"
         /** Whether the hint pointing at the Drives icon has been shown; it is shown once. */
         const val PREF_SLIDER_HINT_SEEN = "slider_hint_seen"
@@ -171,7 +170,6 @@ class MainActivity : AppCompatActivity() {
         const val PREF_SLIDER_HINT_OFF = "slider_hint_off"
         private const val PREF_USB_ACCESS = "usb_access_mode"
         /** Debug builds only: answers "did Android mount it?", which an emulator cannot show. */
-        private const val PREF_READ_ONLY_CHOICES = "read_only_partitions"
     }
 
     private lateinit var sharedPreferences: SharedPreferences
@@ -448,18 +446,18 @@ class MainActivity : AppCompatActivity() {
         sharedPreferences = getSharedPreferences("otgmaster_prefs", Context.MODE_PRIVATE)
         val savedTheme = sharedPreferences.getString("theme_mode", ThemeMode.SYSTEM.name)
         _themeMode.value = ThemeMode.valueOf(savedTheme ?: ThemeMode.SYSTEM.name)
-        autoMountEnabled.value = sharedPreferences.getBoolean("auto_mount", false)
+        // The settings the engine reads are the engine's (5d), read and written through the door.
+        val engineSettings = engine.settings()
+        autoMountEnabled.value = engineSettings.autoMount
         usbAccessMode.value = app.fayaz.otgmaster.usb.UsbAccessMode.fromPref(sharedPreferences.getString(PREF_USB_ACCESS, null))
         excludedDeviceKeys.value = engine.excluded()
-        readOnlyDefault.value = sharedPreferences.getBoolean(PREF_READ_ONLY_DEFAULT, false)
+        readOnlyDefault.value = engineSettings.readOnlyDefault
         backupsHidden.value = sharedPreferences.getBoolean(PREF_BACKUPS_HIDDEN, false)
         sliderHintSeen.value = sharedPreferences.getBoolean(PREF_SLIDER_HINT_SEEN, false)
         sliderHintOff.value = sharedPreferences.getBoolean(PREF_SLIDER_HINT_OFF, false)
         sliderHintOnOpen = !sliderHintOff.value && savedInstanceState == null && engine.drives().isNotEmpty() &&
             intent?.getBooleanExtra(EXTRA_OPEN_MOUNTED, false) != true   // that opens the slider itself
-        readOnlyChoices.value = sharedPreferences.getStringSet(PREF_READ_ONLY_CHOICES, emptySet()).orEmpty()
-            .mapNotNull { e -> e.substringBeforeLast('|', "").takeIf { it.isNotEmpty() }?.let { it to e.endsWith("|1") } }
-            .toMap()
+        readOnlyChoices.value = engineSettings.readOnlyChoices
         backupNotificationTap(intent)
         handleOpenMounted(intent)
 
@@ -537,7 +535,7 @@ class MainActivity : AppCompatActivity() {
                         readOnlyDefault = readOnlyDefault.value,
                         onReadOnlyDefaultChange = { enabled ->
                             readOnlyDefault.value = enabled
-                            sharedPreferences.edit().putBoolean(PREF_READ_ONLY_DEFAULT, enabled).apply()
+                            engine.setReadOnlyDefault(enabled)
                         },
                         backupsHidden = backupsHidden.value,
                         onBackupsHiddenChange = { hidden ->
@@ -567,7 +565,7 @@ class MainActivity : AppCompatActivity() {
                         },
                         onAutoMountEnabledChange = { enabled ->
                             autoMountEnabled.value = enabled
-                            sharedPreferences.edit().putBoolean("auto_mount", enabled).apply()
+                            engine.setAutoMount(enabled)
                             if (!enabled) engine.clearSaved()
                         },
                         onClearAllCredentials = { engine.clearSaved() },
@@ -753,8 +751,7 @@ class MainActivity : AppCompatActivity() {
     private fun setPartitionReadOnly(deviceKey: String, startBlock: Long, readOnly: Boolean) {
         val updated = readOnlyChoices.value + (partitionKey(deviceKey, startBlock) to readOnly)
         readOnlyChoices.value = updated
-        sharedPreferences.edit().putStringSet(PREF_READ_ONLY_CHOICES,
-            updated.map { (k, v) -> "$k|${if (v) 1 else 0}" }.toSet()).apply()
+        engine.setReadOnlyChoice(deviceKey, startBlock, readOnly)
     }
 
     /** Identity of a connection object, for tracing which one a code path holds. */
