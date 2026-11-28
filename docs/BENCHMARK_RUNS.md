@@ -33,6 +33,26 @@ to a row here.
 
 ---
 
+## 2026-11-28: the screens in ":ui" (slice 6), OnePlus 7, Drive 4
+
+`arch/otg-2b-6` at `36f6ee8`, **debug** (SHA-256 `d4401833…`, matched). Same phone and drive. The
+merged manifest puts MainActivity, BackupsActivity and FeedbackActivity in `:ui`.
+
+| Step | Result |
+|---|---|
+| The app opened | two processes, `app.fayaz.otgmaster:ui` and `app.fayaz.otgmaster`; EngineHoldService bound from `:ui` (`CR IMP`); the form in `:ui` offered Drive 4, probed by the engine |
+| Partition 1 unlocked from the form | mounted, Drives (1); the engine's process at procState 4 while the screen was up |
+| `kill -9` of the `:ui` process | the engine's process and MountedDriveService stayed; the drive stayed mounted |
+| With no screen process, saf-probe reads `BENCH/edge/size_1048577.bin` through the provider | 1,048,577 bytes, `cd49c63e…`, matches `D4L1EXT2.manifest` |
+| The app opened again | a new `:ui` process; the drives icon says "Mounted: 1" |
+| Report issue (`:ui`, 5g's door call) | "USB drive: PNY USB 3.2.1 FD … 1. 5.9 GB, ext2, LUKS1", 12 log lines |
+| Manage backups (`:ui`) | Reminders: "No backup reminders yet." |
+| Unmount from the card | Drives (0); the service stopped; no FATAL EXCEPTION in logcat the whole run |
+
+**Not checked:** a backup, Format or Encrypt running while the screen process dies; the full E2E.
+
+**Written to the drive:** nothing (Partition 1 mounts read-only).
+
 ## Commit hashes after the merge of #222
 
 #222 (slices 3d to 4e of the engine split) was rebase-merged, so `main` has new hashes; the
