@@ -209,7 +209,12 @@ activity cannot move to another process while it owns that work, so:
       `OtgMasterState`, the engine's lists or the preferences the engine writes
       (SharedPreferences do not stay in step across processes).
    5. *Backups and recovery* through the door: the backup dialogs, Manage backups and the
-      recovery dialog read `JobStore` and `OtgMasterState` today.
+      recovery dialog read `JobStore` and `OtgMasterState` today. 5a the recovery dialog
+      (`RecoveryJobs`, `RecoveryJson`, tested): the engine opens a session by drive id, scans,
+      makes the previews (PNG) and copies the chosen files to the folder the dialog picked;
+      the dialog polls its state and the list through the door (`recoveryStart`,
+      `recoveryState`, `recoveryFiles`, `recoveryThumbnail`, `recoveryCopy`, `recoveryCancel`,
+      `recoveryClose`). The drive card asks the snapshot (`canRecover`), not the drive.
    6. *The process*: `MainActivity`, its dialogs and Report issue get `android:process=":ui"`;
       the provider, the services, the receivers and the benchmark stay in the default
       process. Then the acceptance tests above.

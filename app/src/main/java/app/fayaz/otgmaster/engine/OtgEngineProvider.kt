@@ -82,6 +82,15 @@ class OtgEngineProvider : ContentProvider() {
             M_SCREEN_EVENTS -> out.putString(K_EVENTS, ScreenEvent.encode(ScreenRelay.take(arg!!)))
             M_LOG -> OtgMasterState.log(arg!!)
             M_CLEAR_LOG -> OtgMasterState.clearLogHistory()
+            // Recovering deleted files (slice 5a): the engine reads the drive; the dialog asks.
+            M_RECOVERY_START -> out.putString(K_TOKEN, RecoveryJobs.start(arg!!))
+            M_RECOVERY_STATE -> out.putString(K_STATE, RecoveryJobs.state(arg!!)?.let(RecoveryJson::state))
+            M_RECOVERY_FILES -> out.putString(K_FILES, RecoveryJobs.files(arg!!)?.let(RecoveryJson::files))
+            M_RECOVERY_CANCEL -> RecoveryJobs.cancel(arg!!)
+            M_RECOVERY_CLOSE -> RecoveryJobs.close(arg!!)
+            M_RECOVERY_THUMB -> out.putByteArray(K_BYTES, RecoveryJobs.thumbnail(context!!, arg!!, extras!!.getString(K_PATH)!!))
+            M_RECOVERY_COPY -> out.putBoolean(K_RESULT, RecoveryJobs.recover(context!!, arg!!,
+                extras!!.getStringArrayList(K_PATHS).orEmpty(), Uri.parse(extras.getString(K_TARGET)!!)))
             else -> throw IllegalArgumentException("unknown method $method")
         }
         return out
@@ -231,6 +240,12 @@ class OtgEngineProvider : ContentProvider() {
         const val M_SCREEN_RESUMED = "screenResumed"; const val M_SCREEN_EVENTS = "screenEvents"
         const val K_RESUMED = "resumed"; const val K_EVENTS = "events"
         const val M_LOG = "log"; const val M_CLEAR_LOG = "clearLog"
+        const val M_RECOVERY_START = "recoveryStart"; const val M_RECOVERY_STATE = "recoveryState"
+        const val M_RECOVERY_FILES = "recoveryFiles"; const val M_RECOVERY_CANCEL = "recoveryCancel"
+        const val M_RECOVERY_CLOSE = "recoveryClose"; const val M_RECOVERY_THUMB = "recoveryThumb"
+        const val M_RECOVERY_COPY = "recoveryCopy"
+        const val K_TOKEN = "token"; const val K_STATE = "state"; const val K_FILES = "files"; const val K_BYTES = "bytes"
+        const val K_PATH = "path"; const val K_PATHS = "paths"; const val K_TARGET = "target"
         const val K_FILESYSTEM = "filesystem"; const val K_LABEL = "label"; const val K_FULL = "full"; const val K_TYPE = "type"
     }
 }
@@ -412,6 +427,26 @@ class OtgEngineClient(context: Context) {
         call(OtgEngineProvider.M_SET_EXCLUDED, deviceKey, Bundle().apply { putBoolean(OtgEngineProvider.K_EXCLUDED, excluded) })
             .getStringArrayList(OtgEngineProvider.K_EXCLUDED).orEmpty().toSet()
     fun excluded(): Set<String> = call(OtgEngineProvider.M_EXCLUDED).getStringArrayList(OtgEngineProvider.K_EXCLUDED).orEmpty().toSet()
+
+    /** Opens a recovery session on drive [driveId] and starts its scan; null when it is not mounted. */
+    fun recoveryStart(driveId: String): String? = call(OtgEngineProvider.M_RECOVERY_START, driveId).getString(OtgEngineProvider.K_TOKEN)
+    /** Where session [token] has got to; null once it is gone. */
+    fun recoveryState(token: String): RecoveryJobs.State? =
+        call(OtgEngineProvider.M_RECOVERY_STATE, token).getString(OtgEngineProvider.K_STATE)?.let(RecoveryJson::state)
+    /** The deleted files the scan found, once it has finished. */
+    fun recoveryFiles(token: String): List<app.fayaz.otgmaster.recovery.DeletedFile>? =
+        call(OtgEngineProvider.M_RECOVERY_FILES, token).getString(OtgEngineProvider.K_FILES)?.let(RecoveryJson::files)
+    fun recoveryCancel(token: String) { call(OtgEngineProvider.M_RECOVERY_CANCEL, token) }
+    fun recoveryClose(token: String) { call(OtgEngineProvider.M_RECOVERY_CLOSE, token) }
+    /** A preview of the deleted file at [path], PNG; null when there is none. Blocking: call it off the main thread. */
+    fun recoveryThumbnail(token: String, path: String): ByteArray? =
+        call(OtgEngineProvider.M_RECOVERY_THUMB, token, Bundle().apply { putString(OtgEngineProvider.K_PATH, path) })
+            .getByteArray(OtgEngineProvider.K_BYTES)
+    /** Copies [paths] into a new folder in the tree [target]; false when the session is gone or a copy runs. */
+    fun recoveryCopy(token: String, paths: List<String>, target: Uri): Boolean =
+        call(OtgEngineProvider.M_RECOVERY_COPY, token, Bundle().apply {
+            putStringArrayList(OtgEngineProvider.K_PATHS, ArrayList(paths)); putString(OtgEngineProvider.K_TARGET, target.toString())
+        }).getBoolean(OtgEngineProvider.K_RESULT)
 
     /** The drives the unlock form offers, with the partitions each can unlock. */
     fun devices(): List<DeviceSnapshot> =

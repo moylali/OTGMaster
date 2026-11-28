@@ -24,6 +24,7 @@ object SnapshotJson {
         .put("volumeTypeLabel", d.volumeTypeLabel ?: JSONObject.NULL)
         .put("partitionKey", d.partitionKey).put("isBackup", d.isBackup).put("browseOnly", d.browseOnly)
         .put("needsJournalRecovery", d.needsJournalRecovery)
+        .put("canRecover", d.canRecover)
 
     fun drive(o: JSONObject) = DriveSnapshot(
         id = o.getString("id"), name = o.getString("name"),
@@ -37,6 +38,7 @@ object SnapshotJson {
         volumeTypeLabel = o.optStringOrNull("volumeTypeLabel"),
         partitionKey = o.getString("partitionKey"), isBackup = o.getBoolean("isBackup"),
         browseOnly = o.getBoolean("browseOnly"), needsJournalRecovery = o.getBoolean("needsJournalRecovery"),
+        canRecover = o.getBoolean("canRecover"),
     )
 
     fun candidate(c: VolumeCandidate): JSONObject = JSONObject()
