@@ -157,9 +157,11 @@ activity cannot move to another process while it owns that work, so:
       heard by one receiver for the main process, with a detach's engine state dropped
       there (an unplug with no screen up now leaves a disconnected card, where before the
       drive stayed listed over a dead connection); 3c (`96d29e3`) the permission request,
-      the stale-connection sweep, re-offers and the emulator disk. Left for 3d: what
-      `refreshDevices` decides (screen on, notifications first, the USB access setting) and
-      auto mount's choice.
+      the stale-connection sweep, re-offers and the emulator disk; 3d (`d798d44`) auto
+      mount's choice (`AutoMountChoice`, tested) and its state, which each new screen
+      resets as a new activity did; 3e (`5f8a12a`) the USB access setting's gate and its
+      hint. What stays in `refreshDevices`: waiting for the screen to be on and asking about
+      notifications first, both about the screen.
    4. *The door, in one process*: `OtgEngineProvider` (non-exported, `call()`, as Container
       Master's `EngineProvider`) with the commands above and a state call returning copies:
       drive snapshots (id, titles, filesystem, container tag, capacity, free space, read-only
@@ -169,6 +171,19 @@ activity cannot move to another process while it owns that work, so:
       screen switches to the door while still in the engine's process, so the switch is
       tested apart from the process move. Keyfiles cross as URIs, readable by the app's uid
       in either process; passwords only inside a call.
+      **As built so far:** 4a (`0aad384`) the provider at `${applicationId}.engine` and the
+      drive cards read through its `drives` call, as JSON (`SnapshotJson`, tested); 4b
+      (`6cc14ad`) the form's drives (`devices`); 4c (`199802e`) Unmount and Eject, with their
+      waits for a transfer moved into the engine and the busy dialogs shown while a request
+      is pending; 4d (`c54973e`) unlock and mount (`unlock`), whose bookkeeping (saving or
+      forgetting credentials, the form's candidates, the connection) is the engine's; 4e
+      (`652ce8f`) saved credentials: the engine reads them after the screen's prompt
+      (`unlockSaved`) and clears or excludes them, so a saved password never reaches the
+      screen. Left before slice 6: Scan and the probes as commands, Format, Encrypt,
+      journal repair, MTP and plain mounts, the state URI watched by the screen in place of
+      the engine's direct `Screen` calls, and every read of `OtgMasterState`, the engine's
+      lists or the preferences the engine writes (SharedPreferences do not stay in step
+      across processes).
    5. *Backups and recovery* through the door: the backup dialogs, Manage backups and the
       recovery dialog read `JobStore` and `OtgMasterState` today.
    6. *The process*: `MainActivity`, its dialogs and Report issue get `android:process=":ui"`;
