@@ -66,6 +66,15 @@ class OtgEngineProvider : ContentProvider() {
             }
             M_PROBE -> onMain { MountCoordinator.probeAttached(quietIfNone = extras?.getBoolean(K_QUIET) == true) }
             M_RESTORE_DEFERRED -> onMain { MountCoordinator.restoreDeferred() }
+            // Format and Encrypt (slice 4g): engine jobs; the screen shows driveOperation.
+            M_FORMAT -> out.putBoolean(K_RESULT, onMain {
+                MountCoordinator.startFormat(arg!!, app.fayaz.otgmaster.ui.FormatRequest(
+                    app.fayaz.otgmaster.format.DriveFormatter.Filesystem.valueOf(extras!!.getString(K_FILESYSTEM)!!),
+                    extras.getString(K_LABEL).orEmpty(), extras.getBoolean(K_FULL)))
+            })
+            M_ENCRYPT -> encrypt(arg!!, extras!!, out)
+            M_DISMISS_OPERATION -> onMain { MountCoordinator.dismissOperation() }
+            M_REPAIR_JOURNAL -> out.putBoolean(K_RESULT, onMain { MountCoordinator.startJournalRepair(arg!!) })
             else -> throw IllegalArgumentException("unknown method $method")
         }
         return out
@@ -103,6 +112,30 @@ class OtgEngineProvider : ContentProvider() {
             }, out)
         } finally {
             hiddenPassword?.fill('\u0000')
+        }
+    }
+
+    /**
+     * Slice 4g: starts an Encrypt. The engine keeps its own copy of the password and clears it
+     * when the job ends; the Bundle's is cleared here.
+     */
+    private fun encrypt(driveId: String, b: Bundle, out: Bundle) {
+        val password = b.getCharArray(K_PASSWORD) ?: CharArray(0)
+        try {
+            val req = app.fayaz.otgmaster.ui.EncryptRequest(
+                type = app.fayaz.otgmaster.ui.EncryptionType.valueOf(b.getString(K_TYPE)!!),
+                password = password.copyOf(),
+                pim = if (b.containsKey(K_PIM)) b.getInt(K_PIM) else null,
+                cipher = app.fayaz.otgmaster.veracrypt.VeraCryptCipher.valueOf(b.getString(K_CIPHER)!!),
+                hash = app.fayaz.otgmaster.veracrypt.VeraCryptHash.valueOf(b.getString(K_HASH)!!),
+                keyfiles = b.getStringArrayList(K_KEYFILES).orEmpty().map(Uri::parse),
+                filesystem = app.fayaz.otgmaster.format.DriveFormatter.Filesystem.valueOf(b.getString(K_FILESYSTEM)!!),
+                label = b.getString(K_LABEL).orEmpty(),
+                full = b.getBoolean(K_FULL),
+            )
+            out.putBoolean(K_RESULT, onMain { MountCoordinator.startEncrypt(driveId, req) })
+        } finally {
+            password.fill('\u0000')
         }
     }
 
@@ -183,6 +216,9 @@ class OtgEngineProvider : ContentProvider() {
         const val K_WAITING = "waiting"
         const val M_SCAN = "scan"; const val M_PROBE = "probe"; const val M_RESTORE_DEFERRED = "restoreDeferred"
         const val K_USER_SCAN = "userScan"; const val K_QUIET = "quiet"
+        const val M_FORMAT = "format"; const val M_ENCRYPT = "encrypt"; const val M_DISMISS_OPERATION = "dismissOperation"
+        const val M_REPAIR_JOURNAL = "repairJournal"
+        const val K_FILESYSTEM = "filesystem"; const val K_LABEL = "label"; const val K_FULL = "full"; const val K_TYPE = "type"
     }
 }
 
@@ -210,6 +246,42 @@ class OtgEngineClient(context: Context) {
     fun probe(quietIfNone: Boolean = false) {
         call(OtgEngineProvider.M_PROBE, null, Bundle().apply { putBoolean(OtgEngineProvider.K_QUIET, quietIfNone) })
     }
+
+    /** Starts a Format of drive [driveId]; false when it is no longer mounted. The engine shows its progress. */
+    fun format(driveId: String, req: app.fayaz.otgmaster.ui.FormatRequest): Boolean =
+        call(OtgEngineProvider.M_FORMAT, driveId, Bundle().apply {
+            putString(OtgEngineProvider.K_FILESYSTEM, req.filesystem.name)
+            putString(OtgEngineProvider.K_LABEL, req.label); putBoolean(OtgEngineProvider.K_FULL, req.full)
+        }).getBoolean(OtgEngineProvider.K_RESULT)
+
+    /**
+     * Starts an Encrypt of drive [driveId]; false when it is no longer mounted. The password
+     * crosses as characters and the copy sent is cleared here; [req]'s own stays the caller's.
+     */
+    fun encrypt(driveId: String, req: app.fayaz.otgmaster.ui.EncryptRequest): Boolean {
+        val password = req.password.copyOf()
+        val extras = Bundle().apply {
+            putString(OtgEngineProvider.K_TYPE, req.type.name)
+            putCharArray(OtgEngineProvider.K_PASSWORD, password)
+            req.pim?.let { putInt(OtgEngineProvider.K_PIM, it) }
+            putString(OtgEngineProvider.K_CIPHER, req.cipher.name); putString(OtgEngineProvider.K_HASH, req.hash.name)
+            putStringArrayList(OtgEngineProvider.K_KEYFILES, ArrayList(req.keyfiles.map { it.toString() }))
+            putString(OtgEngineProvider.K_FILESYSTEM, req.filesystem.name)
+            putString(OtgEngineProvider.K_LABEL, req.label); putBoolean(OtgEngineProvider.K_FULL, req.full)
+        }
+        try {
+            return call(OtgEngineProvider.M_ENCRYPT, driveId, extras).getBoolean(OtgEngineProvider.K_RESULT)
+        } finally {
+            password.fill('\u0000')
+            extras.getCharArray(OtgEngineProvider.K_PASSWORD)?.fill('\u0000')
+        }
+    }
+
+    /** Replays drive [driveId]'s ext4 journal; false when it is gone or not ext4. */
+    fun repairJournal(driveId: String): Boolean = call(OtgEngineProvider.M_REPAIR_JOURNAL, driveId).getBoolean(OtgEngineProvider.K_RESULT)
+
+    /** The Format or Encrypt result was read: the dialog closes. */
+    fun dismissOperation() { call(OtgEngineProvider.M_DISMISS_OPERATION) }
 
     /** Puts back in the form the drives held for an auto-mount prompt that has ended. */
     fun restoreDeferred() { call(OtgEngineProvider.M_RESTORE_DEFERRED) }
