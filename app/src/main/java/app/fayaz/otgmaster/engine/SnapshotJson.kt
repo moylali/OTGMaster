@@ -39,12 +39,12 @@ object SnapshotJson {
         browseOnly = o.getBoolean("browseOnly"), needsJournalRecovery = o.getBoolean("needsJournalRecovery"),
     )
 
-    private fun candidate(c: VolumeCandidate): JSONObject = JSONObject()
+    fun candidate(c: VolumeCandidate): JSONObject = JSONObject()
         .put("label", c.label).put("startBlock", c.startBlock)
         .put("blockCount", c.blockCount ?: JSONObject.NULL)
         .put("containerType", c.containerType.name).put("apfsVolume", c.apfsVolume)
 
-    private fun candidate(o: JSONObject) = VolumeCandidate(
+    fun candidate(o: JSONObject) = VolumeCandidate(
         label = o.getString("label"), startBlock = o.getLong("startBlock"),
         blockCount = if (o.isNull("blockCount")) null else o.getLong("blockCount"),
         containerType = ContainerType.valueOf(o.getString("containerType")), apfsVolume = o.getInt("apfsVolume"),

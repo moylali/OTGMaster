@@ -695,6 +695,8 @@ object MountCoordinator {
         fun usbPermissionGranted(device: android.hardware.usb.UsbDevice)
         /** The phone was unlocked. */
         fun userPresent()
+        /** Hidden volume protection refused a write to [volumeName]; the engine has logged and notified it. */
+        fun hiddenProtectionTriggered(volumeName: String)
     }
 
     @Volatile var screen: Screen? = null
@@ -1024,6 +1026,180 @@ object MountCoordinator {
         // The in-app banner is invisible to someone copying in Files, which is where a drop
         // mid-transfer happens.
         if (s?.isResumed != true) android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    // ── Unlock and mount for the screen (2b step 2, slice 4d) ────────────────────────────────
+
+    /** The saved passwords, which only the phone's lock opens. */
+    val credentialStore by lazy { app.fayaz.otgmaster.security.CredentialStore(appContext) }
+
+    /** The key [unlockingPartitions] holds for a partition while its unlock runs. */
+    fun unlockKey(deviceName: String, slot: Any) = "$deviceName@$slot"
+
+    /** What the screen asks to unlock: the form's fields, quick unlock's or auto mount's saved ones. */
+    class ScreenUnlock(
+        val deviceName: String,
+        val candidate: VolumeCandidate,
+        val password: String,
+        val pim: Int?,
+        val keyfiles: List<Uri>,
+        val cipher: app.fayaz.otgmaster.veracrypt.VeraCryptCipher,
+        val hash: app.fayaz.otgmaster.veracrypt.VeraCryptHash,
+        /** The credentials came from the saved ones, which a wrong-password failure deletes. */
+        val fromCache: Boolean,
+        val readOnly: Boolean,
+        /** Settings → auto mount: a successful unlock saves its credentials. */
+        val saveCredentials: Boolean,
+        val protectHidden: app.fayaz.otgmaster.veracrypt.HiddenVolumeCredentials? = null,
+        val veraCryptHeaders: VeraCryptUnlocker.Headers = VeraCryptUnlocker.Headers.BOTH,
+        val useBackupHeader: Boolean = false,
+    )
+
+    sealed interface ScreenUnlockResult {
+        /** Mounted, listed and taken off the form; the screen shows it. */
+        class Mounted(val driveId: String, val displayName: String, val protectedHidden: Boolean) : ScreenUnlockResult
+        /** Ended without a drive, and the log says why (already running, no connection, unsupported, nothing to mount). */
+        object NotMounted : ScreenUnlockResult
+        /** The unlock threw; the screen toasts [message]. */
+        class Failed(val message: String) : ScreenUnlockResult
+    }
+
+    /**
+     * Unlocks and mounts what [r] names, and does the engine's part of what follows: saving or
+     * forgetting the credentials, taking the partition off the form, releasing a connection with
+     * nothing left to offer. Moved from MainActivity.attemptUnlock unchanged; the screen keeps
+     * the toasts, the highlight and the form's reset. Blocks for the unlock, so call it off the
+     * main thread; the bookkeeping runs on the main thread.
+     */
+    suspend fun unlockForScreen(r: ScreenUnlock): ScreenUnlockResult {
+        val candidate = r.candidate
+        val deviceName = r.deviceName
+        val partition = unlockKey(deviceName, candidate.slotKey)
+        val started = withContext(Dispatchers.Main) {
+            if (partition in unlockingPartitions.value) {
+                log(appContext.getString(R.string.log_unlock_already_running, candidate.label))
+                false
+            } else {
+                unlockingPartitions.value = unlockingPartitions.value + partition
+                true
+            }
+        }
+        if (!started) return ScreenUnlockResult.NotMounted
+        try {
+            val device = openedDevices[deviceName]
+            android.util.Log.i("OTGMaster", "attemptUnlock ${candidate.label} @${candidate.startBlock} via " +
+                (device?.let { Integer.toHexString(System.identityHashCode(it)) } ?: "null"))
+            if (device == null) {
+                log(appContext.getString(R.string.log_no_block_device_opened))
+                return ScreenUnlockResult.NotMounted
+            }
+            val deviceDisplayName = deviceCandidates.value.find { it.deviceName == deviceName }?.displayName ?: deviceName
+            // The PIM is a credential: the log says only whether one was given (V06).
+            log(appContext.getString(R.string.log_unlock_attempt, deviceDisplayName,
+                if (r.pim == null || r.pim == 0) "default" else "custom", r.cipher.displayName, r.hash.displayName))
+            if (!r.cipher.isSupported || !r.hash.isSupported) {
+                val unsupportedName = if (!r.cipher.isSupported) r.cipher.displayName else r.hash.displayName
+                log(appContext.getString(R.string.log_cannot_mount_unsupported, unsupportedName))
+                return ScreenUnlockResult.NotMounted
+            }
+            return withContext(Dispatchers.IO) {
+                if (app.fayaz.otgmaster.BuildConfig.DEBUG) OtgMasterState.testUnlockHold?.await(90, java.util.concurrent.TimeUnit.SECONDS)
+                OtgMasterState.deviceMutex.withLock {
+                    try {
+                        val outcome = unlockAndMount(UnlockRequest(
+                            deviceName, deviceDisplayName, device, candidate, r.password, r.pim, r.keyfiles, r.cipher, r.hash,
+                            r.readOnly, r.protectHidden, r.veraCryptHeaders, r.useBackupHeader,
+                            onProtectionTriggered = ::hiddenProtectionTriggered,
+                        ))
+                        if (outcome !is UnlockOutcome.Mounted) return@withLock ScreenUnlockResult.NotMounted
+                        withContext(Dispatchers.Main) { afterUnlock(r, outcome.drive, deviceDisplayName) }
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                        withContext(Dispatchers.Main) { unlockFailed(r, e, deviceDisplayName) }
+                    }
+                }
+            }
+        } finally {
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+                unlockingPartitions.value = unlockingPartitions.value - partition
+            }
+        }
+    }
+
+    private fun afterUnlock(r: ScreenUnlock, drive: MountedDrive, deviceDisplayName: String): ScreenUnlockResult {
+        val deviceName = r.deviceName
+        val candidate = r.candidate
+        if (drive.isHiddenOrOuter) {
+            // Auto mount has no form, so it cannot turn protection on, and a saved password
+            // would then mount this volume unprotected. A hidden volume's password on the phone
+            // is evidence that the volume exists. So neither is remembered, and a password saved
+            // earlier for this partition goes too.
+            credentialStore.deletePartition(deviceName, candidate.startBlock)
+            if (sessionPlaintextCreds[deviceName]?.candidateStartBlock == candidate.startBlock) {
+                sessionPlaintextCreds.remove(deviceName)
+            }
+        } else if (r.saveCredentials) {
+            val pim = r.pim?.toString() ?: ""
+            val saved = credentialStore.save(deviceName, candidate.startBlock, r.password, pim, r.keyfiles,
+                r.cipher.name, r.hash.name, candidate.containerType)
+            sessionPlaintextCreds[deviceName] = app.fayaz.otgmaster.security.CredentialStore.Credentials(
+                r.password, pim, r.keyfiles, r.cipher.name, r.hash.name, candidate.startBlock, candidate.containerType)
+            // Saved passwords open only with the phone's lock, so a phone without one cannot keep them.
+            log(appContext.getString(if (saved) R.string.log_credentials_saved else R.string.log_credentials_need_screen_lock, deviceDisplayName))
+        }
+        pushShortcut(drive)
+        log(appContext.getString(R.string.log_mounted_successfully, deviceDisplayName, drive.fileSystem.capacity / (1024 * 1024)))
+        // Remove only this candidate; keep others for the same device (multi-partition).
+        val updated = deviceCandidates.value.map { udc ->
+            if (udc.deviceName == deviceName) udc.copy(candidates = udc.candidates.filter { it.slotKey != candidate.slotKey })
+            else udc
+        }.filter { it.candidates.isNotEmpty() }
+        deviceCandidates.value = updated
+        // Clear in-session pre-fill so the form can use the stored creds for the next remaining
+        // candidate (hasCachedCreds keeps the quick-unlock button visible).
+        if (updated.any { it.deviceName == deviceName }) sessionPlaintextCreds.remove(deviceName)
+        if (updated.none { it.deviceName == deviceName }) {
+            openedDevices.remove(deviceName)
+            // All partitions mounted — no more candidates remain, so session creds are no longer
+            // needed and would block auto-mount on next re-plug.
+            sessionPlaintextCreds.remove(deviceName)
+        }
+        return ScreenUnlockResult.Mounted(drive.id, deviceDisplayName, drive.hiddenVolumeProtection != null)
+    }
+
+    private fun unlockFailed(r: ScreenUnlock, e: Exception, deviceDisplayName: String): ScreenUnlockResult {
+        // An I/O error says nothing about whether the password is right — the USB transport
+        // drops under load and the read fails long before any key is tested — so it must not
+        // throw away the user's saved credentials. Discarding them on any exception meant a
+        // transport blip silently un-saved a partition the user had asked to be remembered.
+        // Nor does a mistake in the hidden volume's fields say anything about the outer
+        // volume's saved password.
+        val protectionRefused = e is app.fayaz.otgmaster.veracrypt.HiddenVolumeCredentialsException
+        // A format the app refuses is not a wrong password either.
+        val unsupported = e is app.fayaz.otgmaster.luks.LuksUnlocker.UnsupportedFormatException ||
+            e is VeraCryptUnlocker.UnsupportedAlgorithmException
+        if (r.fromCache && e !is java.io.IOException && !protectionRefused && !unsupported) {
+            credentialStore.deletePartition(r.deviceName, r.candidate.startBlock)
+            sessionPlaintextCreds.remove(r.deviceName)
+            log(appContext.getString(R.string.log_cached_credentials_invalid, deviceDisplayName))
+        }
+        log(appContext.getString(R.string.log_failed_to_unlock, deviceDisplayName,
+            (e as? app.fayaz.otgmaster.veracrypt.HiddenVolumeCredentialsException)?.logMessage ?: e.reason()))
+        return ScreenUnlockResult.Failed(e.message ?: "Unknown error")
+    }
+
+    /**
+     * Hidden volume protection just refused a write: VeraCrypt's warning, as a notification,
+     * since the write usually comes from another app, and on the screen if one is up. The log
+     * is told only that the volume stopped taking writes, because logs get pasted into public
+     * issues.
+     */
+    private fun hiddenProtectionTriggered(volumeName: String) {
+        OtgMasterState.appScope.launch {
+            log(appContext.getString(R.string.log_volume_write_protected, volumeName))
+            app.fayaz.otgmaster.MountedDriveService.hiddenProtectionTriggered(appContext, volumeName)
+            screen?.hiddenProtectionTriggered(volumeName)
+        }
     }
 
     // ── Unmount and Eject that wait for a transfer (2b step 2, slice 4c) ─────────────────────
