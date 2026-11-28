@@ -391,14 +391,19 @@ object OtgMasterState {
     @Volatile
     var onMountedChanged: ((List<MountedDrive>) -> Unit)? = null
 
+    /** Counts changes to the mounted list, for the engine's door to announce (2b step 2, slice 4). */
+    val drivesVersion = kotlinx.coroutines.flow.MutableStateFlow(0L)
+
     fun addDrive(drive: MountedDrive) {
         mountedDrives.add(drive)
         onMountedChanged?.invoke(mountedDrives.toList())
+        drivesVersion.value = drivesVersion.value + 1
     }
     
     fun removeDrive(id: String) {
         mountedDrives.removeIf { it.id == id }
         onMountedChanged?.invoke(mountedDrives.toList())
+        drivesVersion.value = drivesVersion.value + 1
     }
 
     // Last in the object, so everything log() and logFailure() use is initialised before

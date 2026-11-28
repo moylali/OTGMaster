@@ -2174,10 +2174,13 @@ class MainActivity : AppCompatActivity() {
     /** The engine's drive a snapshot names, if it is still mounted. */
     private fun live(d: app.fayaz.otgmaster.engine.DriveSnapshot): MountedDrive? = OtgMasterState.mountedDrives.firstOrNull { it.id == d.id }
 
+    private val engine by lazy { app.fayaz.otgmaster.engine.OtgEngineClient(this) }
+
     private fun updateMountedDrives() {
         val drives = OtgMasterState.mountedDrives.toList()
-        // The screen gets copies; what it does with a drive names it by id (2b step 2).
-        mountedDrivesState.value = drives.map { app.fayaz.otgmaster.engine.DriveSnapshot.of(it) }
+        // The screen gets copies through the engine's door; what it does with a drive names it by
+        // id (2b step 2, slice 4). In one process the call is direct.
+        mountedDrivesState.value = engine.drives()
         OtgMasterState.clearDisconnectedFor(drives)
         offerJournalRepair(drives)
     }
