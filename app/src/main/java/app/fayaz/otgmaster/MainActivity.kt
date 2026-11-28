@@ -136,7 +136,6 @@ class MainActivity : AppCompatActivity() {
     /** Drive id whose journal-repair dialog is up, or null. */
     private val journalRepairPrompt = mutableStateOf<String?>(null)
     /** Bumped after each repair, so cards re-read a volume's read-only state. */
-    private val journalRepairs = mutableIntStateOf(0)
 
     /**
      * In-flight unmounts per USB device, so the shared connection is closed by
@@ -503,17 +502,14 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        // Format and Encrypt keep the service in the foreground for their whole run, with
-        // their progress in its notification, and post a notice when they end.
+        // A Format or Encrypt runs in the engine, which keeps the service's notification in step
+        // (slice 4g). The screen stays on while one runs, and an Encrypt's password goes to the
+        // password manager once the volume exists.
         lifecycleScope.launch {
             androidx.compose.runtime.snapshotFlow { driveOperation.value }.collect { op ->
-                when {
-                    op == null -> Unit // the result was dismissed
-                    op.finished -> MountedDriveService.operationFinished(applicationContext, op.title,
-                        op.error ?: op.phase, failed = op.error != null)
-                    else -> MountedDriveService.operationProgress(applicationContext,
-                        MountedDriveService.Operation(op.title, op.phase, op.fraction))
-                }
+                if (op != null && !op.finished) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                if (op?.finished == true) offerToPasswordManager(op.error == null)
             }
         }
 
@@ -707,7 +703,6 @@ class MainActivity : AppCompatActivity() {
                         onCancelUnmount = { id -> cancelUnmount(id) },
                         onOpenFilesApp = { d -> live(d)?.let { openFilesApp(it) } },
                         journalRepairPrompt = journalRepairPrompt.value,
-                        journalRepairs = journalRepairs.intValue,
                         onRequestJournalRepair = { drive -> journalRepairPrompt.value = drive.id },
                         onJournalRepair = { d -> live(d)?.let { repairJournal(it) } },
                         onJournalRepairDismiss = { journalRepairPrompt.value = null },
@@ -757,7 +752,7 @@ class MainActivity : AppCompatActivity() {
                         driveSpace = { d -> live(d)?.let { it.fileSystem.capacity to it.fileSystem.freeSpace } },
                         liveDrive = { id -> OtgMasterState.mountedDrives.firstOrNull { it.id == id } },
                         driveOperation = driveOperation.value,
-                        onDriveOperationClose = { driveOperation.value = null },
+                        onDriveOperationClose = { engine.dismissOperation() },
                         disconnectedDrives = OtgMasterState.disconnectedDrives.value,
                         disconnectHistory = OtgMasterState.disconnectHistory.value,
                         onDismissDisconnected = { OtgMasterState.dismissDisconnected(it) },
@@ -1217,8 +1212,29 @@ class MainActivity : AppCompatActivity() {
 
     // ── Format and Encrypt ────────────────────────────────────────────────────
 
-    /** The running or last Format/Encrypt, shown by DriveOperationDialog. */
-    private val driveOperation = mutableStateOf<app.fayaz.otgmaster.ui.DriveOperation?>(null)
+    /** The running or last Format/Encrypt, shown by DriveOperationDialog; the engine's (slice 4g). */
+    private val driveOperation get() = app.fayaz.otgmaster.engine.MountCoordinator.driveOperation
+
+    /**
+     * The Encrypt waiting to offer its password to the password manager: its name there (the
+     * device and the partition) and the password, until the volume is created or the Encrypt
+     * fails. Only when the user asked for it.
+     */
+    private var pendingPasswordSave: Pair<String, CharArray>? = null
+
+    private fun offerToPasswordManager(created: Boolean) {
+        val (id, password) = pendingPasswordSave ?: return
+        pendingPasswordSave = null
+        if (!created) { password.fill('\u0000'); return }
+        lifecycleScope.launch {
+            try {
+                val saved = app.fayaz.otgmaster.security.PasswordManager.save(this@MainActivity, id, String(password))
+                appendLog(getString(if (saved) R.string.log_password_manager_saved else R.string.log_password_manager_not_saved, id))
+            } finally {
+                password.fill('\u0000')
+            }
+        }
+    }
 
     /** Why Format is not offered for [drive], or null if it is. */
     private fun formatUnavailable(drive: MountedDrive): String? = when {
@@ -1255,92 +1271,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Takes [drive] out of the mount list and unmounts its filesystem, leaving the block
-     * device it was mounted from — and so any container's key, and the USB connection —
-     * open for the caller to write through.
-     */
-    /** The screen's part of taking a drive off the list for Format or Encrypt. */
-    private fun forgetErasedDrive(drive: MountedDrive) {
-        updateMountedDrives()
-        removeDriveShortcut(drive.id)
-    }
-
-    /**
-     * Puts [candidate], a partition of [drive]'s USB device, in the unlock form, keeping
-     * [raw] open for it: what unmountDrive does for an encrypted partition that is
-     * unmounted while others on the same drive stay up.
-     */
-    private fun offerForUnlock(drive: MountedDrive, raw: RawBlockDevice, candidate: VolumeCandidate) {
-        val sourceKey = drive.sourceDeviceName ?: return
-        openedDevices[sourceKey] = raw
-        val existing = _deviceCandidates.value.find { it.deviceName == sourceKey }
-        _deviceCandidates.value = if (existing != null) {
-            _deviceCandidates.value.map {
-                if (it.deviceName == sourceKey && it.candidates.none { c -> c.slotKey == candidate.slotKey })
-                    it.copy(candidates = (it.candidates + candidate).sortedWith(compareBy({ c -> c.startBlock }, { c -> c.apfsVolume })))
-                else it
-            }
-        } else {
-            _deviceCandidates.value + UsbDeviceCandidate(
-                deviceName = sourceKey,
-                displayName = drive.sourceDeviceDisplayName ?: sourceKey,
-                blockDevice = raw,
-                candidates = listOf(candidate),
-                plainPartitions = emptyList(),
-            )
-        }
-    }
-
-    /** The screen's part of a drive coming back after Format: highlight, cards, shortcut. */
-    private fun showRemounted(drive: MountedDrive) {
-        newlyMountedDriveIds.value = newlyMountedDriveIds.value + drive.id
-        updateMountedDrives()
-        pushDriveShortcut(drive)
-    }
-
-    private fun progressFor(title: String) = app.fayaz.otgmaster.format.DriveFormatter.Progress { phase, fraction ->
-        driveOperation.value = app.fayaz.otgmaster.ui.DriveOperation(title, phase, fraction)
-    }
-
-    /**
      * Format: an empty filesystem of the same kind, size, cluster size and label, written
      * through the device the volume is mounted from, so a container stays as it is.
      */
     private fun formatDrive(drive: MountedDrive, req: app.fayaz.otgmaster.ui.FormatRequest) {
-        val full = req.full
-        val title = getString(R.string.operation_format_title, drive.partitionLabel.ifEmpty { drive.name })
-        val device = drive.blockDevice ?: return
-        driveOperation.value = app.fayaz.otgmaster.ui.DriveOperation(title, getString(R.string.operation_unmounting), null)
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        appendLog(getString(R.string.log_format_started, drive.name, drive.filesystemName, if (full) "full" else "quick"))
-        lifecycleScope.launch(Dispatchers.IO) {
-            val t0 = System.currentTimeMillis()
-            try {
-                val target = req.filesystem
-                val remounted = app.fayaz.otgmaster.engine.MountCoordinator.format(drive, device, req, progressFor(title),
-                    onUnlisted = { forgetErasedDrive(drive) },
-                    onMounting = { driveOperation.value = app.fayaz.otgmaster.ui.DriveOperation(title, getString(R.string.operation_mounting), null) })
-                withContext(Dispatchers.Main) { showRemounted(remounted) }
-                val secs = ((System.currentTimeMillis() - t0) / 1000).toInt()
-                withContext(Dispatchers.Main) {
-                    appendLog(getString(R.string.log_format_done, drive.name, target.displayName, secs))
-                    driveOperation.value = app.fayaz.otgmaster.ui.DriveOperation(title,
-                        getString(R.string.operation_format_done, target.displayName), 1f, finished = true)
-                }
-            } catch (e: Exception) {
-                android.util.Log.e("OTGMaster", "format failed", e)
-                withContext(Dispatchers.Main) {
-                    appendLog(getString(R.string.log_operation_failed, title, e.message ?: e.javaClass.simpleName))
-                    driveOperation.value = app.fayaz.otgmaster.ui.DriveOperation(title, "", null, finished = true,
-                        error = getString(R.string.operation_failed, e.message ?: e.javaClass.simpleName))
-                    refreshDevices()
-                }
-            } finally {
-                withContext(Dispatchers.Main) {
-                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                }
-            }
-        }
+        // The engine formats, remounts and shows its progress (slice 4g).
+        engine.format(drive.id, req)
     }
 
     /**
@@ -1349,69 +1285,20 @@ class MainActivity : AppCompatActivity() {
      * partition.
      */
     private fun encryptDrive(drive: MountedDrive, req: app.fayaz.otgmaster.ui.EncryptRequest) {
-        val title = getString(R.string.operation_encrypt_title, drive.partitionLabel.ifEmpty { drive.name })
-        val raw = drive.rawBlockDevice ?: return
-        val start = drive.partitionStartBlock ?: return
-        val count = drive.partitionBlockCount ?: return
-        val deviceKey = drive.sourceDeviceName
-        driveOperation.value = app.fayaz.otgmaster.ui.DriveOperation(title, getString(R.string.operation_unmounting), null)
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val luks2 = req.type == app.fayaz.otgmaster.ui.EncryptionType.LUKS2
-        // What the volume is encrypted with, as the log and the result say it.
-        val cipherName = if (luks2) "LUKS2 AES-XTS" else req.cipher.displayName
-        val kdfName = if (luks2) "Argon2id" else req.hash.displayName
-        appendLog(getString(R.string.log_encrypt_started, drive.name, cipherName, kdfName,
-            req.filesystem.displayName, if (req.full) "full" else "quick"))
-        // Taken before the volume is created: the request's password is wiped afterwards.
-        val passwordToSave = if (req.saveToPasswordManager) String(req.password) else null
-        lifecycleScope.launch(Dispatchers.IO) {
-            val t0 = System.currentTimeMillis()
-            try {
-                val candidate = app.fayaz.otgmaster.engine.MountCoordinator.encrypt(drive, raw, start, count, req,
-                    progressFor(title), onUnlisted = { forgetErasedDrive(drive) })
-                // Any credentials saved for the old volume would now only fail. Only this
-                // partition's: the device's other partitions keep theirs, and the session
-                // entry is dropped only when it is this partition's (it holds one per device).
-                if (deviceKey != null) {
-                    withContext(Dispatchers.Main) {
-                        engine.forgetPartition(deviceKey, start)
-                    }
-                }
-                val secs = ((System.currentTimeMillis() - t0) / 1000).toInt()
-                if (req.saveToPasswordManager && passwordToSave != null) {
-                    // The username is the device and the partition, nothing else (decided
-                    // 10-30): it is what the user sees in the manager and picks in its chooser.
-                    // The rest (PIM, keyfiles, cipher) is theirs to remember.
-                    val device = drive.sourceDeviceDisplayName ?: drive.name
-                    val id = listOf(device, drive.partitionLabel).filter { it.isNotBlank() }.joinToString(" · ")
-                    val saved = withContext(Dispatchers.Main) {
-                        app.fayaz.otgmaster.security.PasswordManager.save(this@MainActivity, id, passwordToSave)
-                    }
-                    withContext(Dispatchers.Main) {
-                        appendLog(getString(if (saved) R.string.log_password_manager_saved else R.string.log_password_manager_not_saved, id))
-                    }
-                }
-                withContext(Dispatchers.Main) {
-                    offerForUnlock(drive, raw, candidate)
-                    appendLog(getString(R.string.log_encrypt_done, drive.name, secs))
-                    driveOperation.value = app.fayaz.otgmaster.ui.DriveOperation(title,
-                        getString(R.string.operation_encrypt_done, cipherName, kdfName,
-                            req.filesystem.displayName), 1f, finished = true)
-                }
-            } catch (e: Exception) {
-                android.util.Log.e("OTGMaster", "encrypt failed", e)
-                withContext(Dispatchers.Main) {
-                    appendLog(getString(R.string.log_operation_failed, title, e.message ?: e.javaClass.simpleName))
-                    driveOperation.value = app.fayaz.otgmaster.ui.DriveOperation(title, "", null, finished = true,
-                        error = getString(R.string.operation_failed, e.message ?: e.javaClass.simpleName))
-                    refreshDevices()
-                }
-            } finally {
-                req.password.fill('\u0000')
-                withContext(Dispatchers.Main) {
-                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                }
-            }
+        // Kept before the volume is created, and only if asked: the engine wipes its copy.
+        // The username is the device and the partition, nothing else (decided 10-30): it is
+        // what the user sees in the manager and picks in its chooser. The rest (PIM, keyfiles,
+        // cipher) is theirs to remember.
+        pendingPasswordSave?.second?.fill('\u0000')
+        pendingPasswordSave = if (req.saveToPasswordManager) {
+            val device = drive.sourceDeviceDisplayName ?: drive.name
+            listOf(device, drive.partitionLabel).filter { it.isNotBlank() }.joinToString(" · ") to req.password.copyOf()
+        } else null
+        try {
+            // The engine encrypts, offers the new volume for unlock and shows its progress (slice 4g).
+            if (!engine.encrypt(drive.id, req)) offerToPasswordManager(created = false)
+        } finally {
+            req.password.fill('\u0000')
         }
     }
 
@@ -1586,33 +1473,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * Replays [drive]'s ext4 journal, after which it takes writes. Device work is
-     * serialised with mounts and unmounts, which share the USB connection.
-     */
+    /** Replays [drive]'s ext4 journal, after which it takes writes; the engine runs it (slice 4g). */
     private fun repairJournal(drive: MountedDrive) {
         journalRepairPrompt.value = null
-        val fs = drive.fileSystem as? app.fayaz.otgmaster.ext4.Ext4FileSystem ?: return
-        appendLog(getString(R.string.log_journal_repair_started, drive.name))
-        lifecycleScope.launch(Dispatchers.IO) {
-            val result = runCatching { app.fayaz.otgmaster.engine.MountCoordinator.repairJournal(fs) }
-            withContext(Dispatchers.Main) {
-                result.onSuccess { r ->
-                    appendLog(getString(R.string.log_journal_repaired, drive.name, r.transactions, r.blocksReplayed))
-                    toastState.value = Pair(getString(R.string.toast_journal_repaired), true)
-                }.onFailure { e ->
-                    android.util.Log.e("OTGMaster", "journal repair failed", e)
-                    appendLog(getString(R.string.log_journal_repair_failed, drive.name, e.message ?: e.javaClass.simpleName))
-                    toastState.value = Pair(getString(R.string.toast_journal_repair_failed), false)
-                }
-                journalRepairs.intValue++
-                updateMountedDrives()
-                // The provider's root loses or gains FLAG_SUPPORTS_CREATE with it.
-                contentResolver.notifyChange(
-                    android.provider.DocumentsContract.buildRootsUri(app.fayaz.otgmaster.extension.ExtensionContract.AUTHORITY), null
-                )
-            }
-        }
+        engine.repairJournal(drive.id)
     }
 
     /** The engine's drive a snapshot names, if it is still mounted. */
@@ -2009,7 +1873,6 @@ fun OtgMasterApp(
     onUnmount: (app.fayaz.otgmaster.engine.DriveSnapshot) -> Unit,
     onOpenFilesApp: (app.fayaz.otgmaster.engine.DriveSnapshot) -> Unit,
     journalRepairPrompt: String? = null,
-    journalRepairs: Int = 0,
     onRequestJournalRepair: (app.fayaz.otgmaster.engine.DriveSnapshot) -> Unit = {},
     onJournalRepair: (app.fayaz.otgmaster.engine.DriveSnapshot) -> Unit = {},
     onJournalRepairDismiss: () -> Unit = {},
@@ -2274,11 +2137,8 @@ fun OtgMasterApp(
                                     DriveTag(label = "READ-ONLY", color = Color(0xFFC62828))
                                 }
                             }
-                            // journalRepairs is read so the card recomposes after a repair:
-                            // the volume changes underneath an unchanged MountedDrive.
-                            val needsRepair = remember(drive.id, journalRepairs) {
-                                drive.needsJournalRecovery
-                            }
+                            // A snapshot, so a repair arrives as a new one (slice 4g).
+                            val needsRepair = drive.needsJournalRecovery
                             if (needsRepair) {
                                 Spacer(modifier = Modifier.height(6.dp))
                                 app.fayaz.otgmaster.ui.JournalRepairNotice(onRepair = { onRequestJournalRepair(drive) })

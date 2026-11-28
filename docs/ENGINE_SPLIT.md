@@ -187,8 +187,13 @@ activity cannot move to another process while it owns that work, so:
       (`Screen.autoMountWanted`) only for the fingerprint prompt. Probes and plain and MTP
       mounts run in the process scope, so a screen closed mid-probe no longer cancels one
       that has opened a drive; drives held behind a closed screen's prompt go back to the
-      form instead of being dropped. Left before slice 6: Format, Encrypt, journal repair,
-      the benchmark's mount request, the state URI watched by the screen in place of
+      form instead of being dropped. 4g Format, Encrypt and journal repair (`format`,
+      `encrypt`, `dismissOperation`, `repairJournal`): engine jobs in the process scope,
+      with their progress (`driveOperation`) and the service's notification kept by the
+      engine. Encrypt's password crosses as characters and the engine wipes its copy when
+      the job ends; the screen keeps one only when the user asked to offer it to the
+      password manager, which needs an activity. Left before slice 6: the benchmark's
+      mount request, the state URI watched by the screen in place of
       the engine's direct `Screen` calls, and every read of `OtgMasterState`, the engine's
       lists or the preferences the engine writes (SharedPreferences do not stay in step
       across processes).

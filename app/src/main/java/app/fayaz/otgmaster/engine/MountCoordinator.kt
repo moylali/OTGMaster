@@ -36,6 +36,7 @@ object MountCoordinator {
     fun init(context: Context) {
         appContext = context.applicationContext
         registerUsbReceiver()
+        if (inMainProcess()) followOperations()
     }
 
     private fun log(line: String) = OtgMasterState.log(line)
@@ -638,6 +639,195 @@ object MountCoordinator {
         volume.close() // wipes the master key; the USB connection stays open
         return VolumeCandidate(drive.partitionLabel, start, count,
             if (luks2) ContainerType.LUKS2 else ContainerType.VERACRYPT)
+    }
+
+    // ── Format and Encrypt as engine jobs (2b step 2, slice 4g) ──────────────────────────────
+    // The screen ran format and encrypt above from its own coroutines and kept their progress
+    // itself. They run in the process scope now, with their progress kept here, where the
+    // service's notification follows it; the screen asks through the door and shows the dialog.
+
+    /** The running or last Format or Encrypt, as the screen's progress dialog shows it; null once dismissed. */
+    val driveOperation = androidx.compose.runtime.mutableStateOf<app.fayaz.otgmaster.ui.DriveOperation?>(null)
+
+    /**
+     * Format and Encrypt keep the service in the foreground for their whole run, with their
+     * progress in its notification, and post a notice when they end. Started by [init].
+     */
+    private fun followOperations() {
+        OtgMasterState.appScope.launch(Dispatchers.Main) {
+            androidx.compose.runtime.snapshotFlow { driveOperation.value }.collect { op ->
+                when {
+                    op == null -> Unit // the result was dismissed
+                    op.finished -> app.fayaz.otgmaster.MountedDriveService.operationFinished(appContext, op.title,
+                        op.error ?: op.phase, failed = op.error != null)
+                    else -> app.fayaz.otgmaster.MountedDriveService.operationProgress(appContext,
+                        app.fayaz.otgmaster.MountedDriveService.Operation(op.title, op.phase, op.fraction))
+                }
+            }
+        }
+    }
+
+    /** The result was read: the dialog closes. */
+    fun dismissOperation() { driveOperation.value = null }
+
+    private fun operationProgress(title: String) = app.fayaz.otgmaster.format.DriveFormatter.Progress { phase, fraction ->
+        driveOperation.value = app.fayaz.otgmaster.ui.DriveOperation(title, phase, fraction)
+    }
+
+    private fun operationFailed(title: String, e: Exception) {
+        log(appContext.getString(R.string.log_operation_failed, title, e.message ?: e.javaClass.simpleName))
+        driveOperation.value = app.fayaz.otgmaster.ui.DriveOperation(title, "", null, finished = true,
+            error = appContext.getString(R.string.operation_failed, e.message ?: e.javaClass.simpleName))
+        screen?.devicesChanged()
+    }
+
+    /** [drive] is off the list for an erase: its shortcut goes, and the cards follow. Main thread. */
+    private fun erased(drive: MountedDrive) {
+        removeShortcut(drive.id)
+        screen?.drivesChanged()
+    }
+
+    /**
+     * Format of mounted drive [driveId]: an empty filesystem of the same kind, size, cluster
+     * size and label, written through the device the volume is mounted from, so a container
+     * stays as it is. False when the drive is not mounted. Main thread; the job runs in the
+     * process scope.
+     */
+    fun startFormat(driveId: String, req: app.fayaz.otgmaster.ui.FormatRequest): Boolean {
+        val drive = OtgMasterState.mountedDrives.firstOrNull { it.id == driveId } ?: return false
+        val device = drive.blockDevice ?: return false
+        val title = appContext.getString(R.string.operation_format_title, drive.partitionLabel.ifEmpty { drive.name })
+        driveOperation.value = app.fayaz.otgmaster.ui.DriveOperation(title, appContext.getString(R.string.operation_unmounting), null)
+        log(appContext.getString(R.string.log_format_started, drive.name, drive.filesystemName, if (req.full) "full" else "quick"))
+        OtgMasterState.appScope.launch(Dispatchers.IO) {
+            val t0 = System.currentTimeMillis()
+            try {
+                val target = req.filesystem
+                val remounted = format(drive, device, req, operationProgress(title),
+                    onUnlisted = { erased(drive) },
+                    onMounting = {
+                        driveOperation.value = app.fayaz.otgmaster.ui.DriveOperation(title,
+                            appContext.getString(R.string.operation_mounting), null)
+                    })
+                val secs = ((System.currentTimeMillis() - t0) / 1000).toInt()
+                withContext(Dispatchers.Main) {
+                    pushShortcut(remounted)
+                    screen?.drivesMounted(listOf(remounted.id), emptyList())
+                    log(appContext.getString(R.string.log_format_done, drive.name, target.displayName, secs))
+                    driveOperation.value = app.fayaz.otgmaster.ui.DriveOperation(title,
+                        appContext.getString(R.string.operation_format_done, target.displayName), 1f, finished = true)
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("OTGMaster", "format failed", e)
+                withContext(Dispatchers.Main) { operationFailed(title, e) }
+            }
+        }
+        return true
+    }
+
+    /**
+     * Encrypt of mounted drive [driveId]: a new VeraCrypt or LUKS2 volume over the whole
+     * partition, holding a new exFAT, FAT32, ext4 or NTFS, offered for unlock in the old
+     * volume's place. Erases the partition. [req]'s password is the engine's to clear, which it
+     * does when the job ends, or at once when the drive cannot be encrypted (false). Main
+     * thread; the job runs in the process scope.
+     */
+    fun startEncrypt(driveId: String, req: app.fayaz.otgmaster.ui.EncryptRequest): Boolean {
+        val drive = OtgMasterState.mountedDrives.firstOrNull { it.id == driveId }
+        val raw = drive?.rawBlockDevice
+        val start = drive?.partitionStartBlock
+        val count = drive?.partitionBlockCount
+        if (drive == null || raw == null || start == null || count == null) {
+            req.password.fill('\u0000')
+            return false
+        }
+        val title = appContext.getString(R.string.operation_encrypt_title, drive.partitionLabel.ifEmpty { drive.name })
+        val deviceKey = drive.sourceDeviceName
+        driveOperation.value = app.fayaz.otgmaster.ui.DriveOperation(title, appContext.getString(R.string.operation_unmounting), null)
+        val luks2 = req.type == app.fayaz.otgmaster.ui.EncryptionType.LUKS2
+        // What the volume is encrypted with, as the log and the result say it.
+        val cipherName = if (luks2) "LUKS2 AES-XTS" else req.cipher.displayName
+        val kdfName = if (luks2) "Argon2id" else req.hash.displayName
+        log(appContext.getString(R.string.log_encrypt_started, drive.name, cipherName, kdfName,
+            req.filesystem.displayName, if (req.full) "full" else "quick"))
+        OtgMasterState.appScope.launch(Dispatchers.IO) {
+            val t0 = System.currentTimeMillis()
+            try {
+                val candidate = encrypt(drive, raw, start, count, req, operationProgress(title), onUnlisted = { erased(drive) })
+                val secs = ((System.currentTimeMillis() - t0) / 1000).toInt()
+                withContext(Dispatchers.Main) {
+                    // Any credentials saved for the old volume would now only fail. Only this
+                    // partition's: the device's other partitions keep theirs.
+                    if (deviceKey != null) forgetPartitionCredentials(deviceKey, start)
+                    offerForUnlock(drive, raw, candidate)
+                    log(appContext.getString(R.string.log_encrypt_done, drive.name, secs))
+                    driveOperation.value = app.fayaz.otgmaster.ui.DriveOperation(title,
+                        appContext.getString(R.string.operation_encrypt_done, cipherName, kdfName,
+                            req.filesystem.displayName), 1f, finished = true)
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("OTGMaster", "encrypt failed", e)
+                withContext(Dispatchers.Main) { operationFailed(title, e) }
+            } finally {
+                req.password.fill('\u0000')
+            }
+        }
+        return true
+    }
+
+    /**
+     * Puts [candidate], a partition of [drive]'s USB device, in the unlock form, keeping [raw]
+     * open for it: what an Unmount does for an encrypted partition while others on the same
+     * drive stay up. Main thread.
+     */
+    private fun offerForUnlock(drive: MountedDrive, raw: RawBlockDevice, candidate: VolumeCandidate) {
+        val sourceKey = drive.sourceDeviceName ?: return
+        openedDevices[sourceKey] = raw
+        val existing = deviceCandidates.value.find { it.deviceName == sourceKey }
+        deviceCandidates.value = if (existing != null) {
+            deviceCandidates.value.map {
+                if (it.deviceName == sourceKey && it.candidates.none { c -> c.slotKey == candidate.slotKey })
+                    it.copy(candidates = (it.candidates + candidate).sortedWith(compareBy({ c -> c.startBlock }, { c -> c.apfsVolume })))
+                else it
+            }
+        } else {
+            deviceCandidates.value + app.fayaz.otgmaster.UsbDeviceCandidate(
+                deviceName = sourceKey,
+                displayName = drive.sourceDeviceDisplayName ?: sourceKey,
+                blockDevice = raw,
+                candidates = listOf(candidate),
+                plainPartitions = emptyList(),
+            )
+        }
+    }
+
+    /**
+     * Replays mounted drive [driveId]'s ext4 journal, after which it takes writes. Device work is
+     * serialised with mounts and unmounts, which share the USB connection. False when the drive
+     * is gone or not ext4. Main thread; the replay runs in the process scope.
+     */
+    fun startJournalRepair(driveId: String): Boolean {
+        val drive = OtgMasterState.mountedDrives.firstOrNull { it.id == driveId } ?: return false
+        val fs = drive.fileSystem as? app.fayaz.otgmaster.ext4.Ext4FileSystem ?: return false
+        log(appContext.getString(R.string.log_journal_repair_started, drive.name))
+        OtgMasterState.appScope.launch(Dispatchers.IO) {
+            val result = runCatching { repairJournal(fs) }
+            withContext(Dispatchers.Main) {
+                result.onSuccess { r ->
+                    log(appContext.getString(R.string.log_journal_repaired, drive.name, r.transactions, r.blocksReplayed))
+                    screen?.toast(appContext.getString(R.string.toast_journal_repaired), true)
+                }.onFailure { e ->
+                    android.util.Log.e("OTGMaster", "journal repair failed", e)
+                    log(appContext.getString(R.string.log_journal_repair_failed, drive.name, e.message ?: e.javaClass.simpleName))
+                    screen?.toast(appContext.getString(R.string.toast_journal_repair_failed), false)
+                }
+                screen?.drivesChanged()
+                // The provider's root loses or gains FLAG_SUPPORTS_CREATE with it.
+                appContext.contentResolver.notifyChange(
+                    android.provider.DocumentsContract.buildRootsUri(app.fayaz.otgmaster.extension.ExtensionContract.AUTHORITY), null)
+            }
+        }
+        return true
     }
 
     /** Replays an ext4 volume's journal, under the device mutex. Throws if it fails. */
