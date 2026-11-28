@@ -264,7 +264,8 @@ object OtgMasterState {
      * Unlocks and mounts every currently-probed candidate with these credentials,
      * bypassing the UI form.
      *
-     * Installed by MainActivity while it is alive. Exists so callers without an
+     * Installed by the engine (MountCoordinator.init) in the app's main process, so it
+     * works with no activity alive (slice 4i). Exists so callers without an
      * activity reference can mount — test automation today, and the planned
      * backup service, which has to mount with no user present.
      */

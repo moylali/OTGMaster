@@ -37,7 +37,10 @@ object MountCoordinator {
         appContext = context.applicationContext
         ScreenRelay.init(appContext)
         registerUsbReceiver()
-        if (inMainProcess()) followOperations()
+        if (inMainProcess()) {
+            followOperations()
+            OtgMasterState.mountRequest = mountRequest
+        }
     }
 
     private fun log(line: String) = OtgMasterState.log(line)
@@ -1318,6 +1321,196 @@ object MountCoordinator {
             ?: app.fayaz.otgmaster.veracrypt.VeraCryptHash.DEFAULT
         return unlockForScreen(ScreenUnlock(deviceName, candidate, creds.password, creds.pim.toIntOrNull(), creds.keyfileUris,
             cipher, hash, fromCache = true, readOnly = readOnly, saveCredentials = saveCredentials, protectHidden = protectHidden))
+    }
+
+    // ── The mount request (2b step 2, slice 4i) ──────────────────────────────────────────────
+
+    /**
+     * [OtgMasterState.mountRequest], which the benchmark and the E2E cases call to unlock and
+     * mount every attached drive with one set of credentials. The engine answers it, with a
+     * screen or without; MainActivity used to install it while it was alive, so a request with
+     * the activity gone did nothing. Unlocks go through [unlockForScreen], the form's own path.
+     *
+     * Open and probe every attached drive not already held, whether or not anything is listed.
+     * Without a probe the request depended on the UI having scanned, which does not happen
+     * while the screen is off or locked. And it used to probe only when no candidates were
+     * listed at all: after the benchmark's unmount-everything remount with two drives attached,
+     * the second drive's still-locked candidates kept the list non-empty, the first drive's
+     * closed connection was never reopened, and every partition on it was gone for the rest of
+     * the run (OnePlus 7, device-matrix Drives 1 + 2).
+     */
+    private val mountRequest = OtgMasterState.MountRequest { pw, pim, cipherName, hashName, readOnly, hiddenHeaders ->
+        OtgMasterState.appScope.launch {
+            reprobeHeldDevices()
+            probeAttached(quietIfNone = true)
+            kotlinx.coroutines.withTimeoutOrNull(25_000) {
+                while (isProbingDevices || deviceCandidates.value.isEmpty()) kotlinx.coroutines.delay(300)
+            }
+            mountProbedCandidates(pw, pim, cipherName, hashName, readOnly, hiddenHeaders)
+        }
+    }
+
+    /**
+     * Re-probes drives the app still holds a connection to but lists nothing for —
+     * what [OtgMasterState.holdConnections] leaves after unmounting everything — so a
+     * mount request can bring them back without releasing and reopening the stick.
+     * Probes through the held connection, under deviceMutex, like
+     * reofferPartlyMountedDevices. Main thread.
+     */
+    private suspend fun reprobeHeldDevices() {
+        // A listed device can still be missing its plain partitions: unmounting an
+        // encrypted partition puts it back on the list as a new entry with no plain
+        // ones, so after the benchmark's unmount-everything the request remounted
+        // Drive 1's encrypted partitions and none of its seven plain ones.
+        val listedWithPlain = deviceCandidates.value.filter { it.plainPartitions.isNotEmpty() }
+            .map { it.deviceName }.toSet()
+        val mounted = OtgMasterState.mountedDrives.mapNotNull { it.sourceDeviceName }.toSet()
+        val held = synchronized(openedDevices) { openedDevices.filterKeys { it !in listedWithPlain && it !in mounted } }
+        for ((key, raw) in held) {
+            val probed = withContext(Dispatchers.IO) {
+                runCatching {
+                    OtgMasterState.deviceMutex.withLock { probe(raw).let { it.all to it.plain } }
+                }.onFailure { android.util.Log.w("OTGMaster", "re-probe of held $key failed", it) }.getOrNull()
+            } ?: continue
+            val (all, plain) = probed
+            val plainStarts = plain.map { it.startBlock }.toSet()
+            val locked = all.filter {
+                it.containerType != ContainerType.UNKNOWN &&
+                    it.containerType != ContainerType.UNENCRYPTED &&
+                    !it.isIn(plainStarts)
+            }
+            android.util.Log.i("OTGMaster", "re-probed held $key: ${locked.size} locked, ${plain.size} plain")
+            val existing = deviceCandidates.value.find { it.deviceName == key }
+            deviceCandidates.value = if (existing != null) {
+                // Keep its locked candidates (unmount restored them); add the plain ones.
+                deviceCandidates.value.map { if (it.deviceName == key) it.copy(plainPartitions = plain) else it }
+            } else {
+                deviceCandidates.value + app.fayaz.otgmaster.UsbDeviceCandidate(key, key, raw, locked, plain, all.size - locked.size - plain.size)
+            }
+        }
+    }
+
+    /**
+     * Unlocks and mounts every probed candidate with one set of credentials, and remounts the
+     * plain partitions not mounted. Main thread. The screen hears of each drive mounted as it
+     * does of auto mount's ([Screen.drivesMounted]), and of a failure as a toast.
+     */
+    private fun mountProbedCandidates(
+        password: String,
+        pim: Int?,
+        cipherName: String,
+        hashName: String,
+        readOnly: Boolean? = null,
+        hiddenHeaders: Boolean = true,
+    ) {
+        val cipher = app.fayaz.otgmaster.veracrypt.VeraCryptCipher.entries
+            .find { it.name == cipherName || it.displayName == cipherName }
+            ?: app.fayaz.otgmaster.veracrypt.VeraCryptCipher.DEFAULT
+        val hash = app.fayaz.otgmaster.veracrypt.VeraCryptHash.entries
+            .find { it.name == hashName || it.displayName == hashName }
+            ?: app.fayaz.otgmaster.veracrypt.VeraCryptHash.DEFAULT
+
+        val devices = deviceCandidates.value
+        if (devices.isEmpty()) {
+            val msg = "Mount request: no probed candidates. Is a drive attached and permitted?"
+            log(msg)
+            android.util.Log.w("OTGMaster", msg)
+            return
+        }
+        val total = devices.sumOf { it.candidates.size }
+        val msg = "Mount request: $total candidate(s), ${cipher.displayName}/${hash.displayName}, PIM ${pim ?: "default"}"
+        log(msg)
+        android.util.Log.i("OTGMaster", msg)
+        devices.forEach { device ->
+            android.util.Log.i("OTGMaster",
+                "Mount request: ${device.deviceName} holds ${objId(device.blockDevice)}," +
+                " candidates @${device.candidates.map { it.startBlock }}")
+            // Plain partitions too. The programmatic request means "mount this drive",
+            // and after an unmount a plain partition only came back through a
+            // re-probe — which does not happen while an encrypted candidate on the
+            // same device holds its connection. Huawei P20 Lite, drive D: the
+            // benchmark's startup unmount took down the auto-mounted p2 and the run
+            // measured p1 alone.
+            val mountedPlain = OtgMasterState.mountedDrives
+                .filter { it.isPlain && it.sourceDeviceName == device.deviceName }
+                .map { it.partitionLabel }.toSet()
+            device.plainPartitions.filter { it.label !in mountedPlain }.forEach { plain ->
+                android.util.Log.i("OTGMaster", "Mount request: remounting plain ${plain.label}")
+                mountPlainPartition(device, plain)
+            }
+        }
+
+        // One password against every locked partition, VeraCrypt's standard headers first, then
+        // the hidden header of each VeraCrypt partition still locked (MountPlan.hiddenPass).
+        // Trying each partition's hidden header straight after its standard one made the
+        // partitions that open with the password wait behind derivations for those that do not:
+        // on the matrix's Drive 5, 1399 s instead of 732 s at PIM 31. The benchmark, which
+        // times one partition, asks for standard headers only.
+        val requested = devices.flatMap { device -> device.candidates.map { device.deviceName to it } }
+        fun isMounted(deviceName: String, candidate: VolumeCandidate) = OtgMasterState.mountedDrives.any {
+            it.sourceDeviceName == deviceName && it.partitionStartBlock == candidate.startBlock &&
+                (it.sourceVolumeCandidate?.apfsVolume ?: 0) == candidate.apfsVolume
+        }
+        fun unlock(deviceName: String, candidate: VolumeCandidate,
+                   headers: VeraCryptUnlocker.Headers, then: () -> Unit) {
+            OtgMasterState.unlocksInFlight.incrementAndGet()
+            val r = ScreenUnlock(
+                deviceName, candidate, password, pim, emptyList(), cipher, hash, fromCache = false,
+                readOnly = readOnly ?: readOnlyFor(deviceName, candidate.startBlock),
+                saveCredentials = autoMountOn(), veraCryptHeaders = headers,
+            )
+            OtgMasterState.appScope.launch(Dispatchers.IO) {
+                val result = try {
+                    unlockForScreen(r)
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                    ScreenUnlockResult.Failed(e.message ?: "Unknown error")
+                }
+                withContext(Dispatchers.Main) {
+                    OtgMasterState.unlocksInFlight.decrementAndGet()
+                    then()
+                    when (result) {
+                        is ScreenUnlockResult.Mounted -> screen?.drivesMounted(listOf(result.driveId), listOf(result.displayName))
+                        is ScreenUnlockResult.Failed -> screen?.toast("Mount failed: ${result.message}", false)
+                        ScreenUnlockResult.NotMounted -> {}
+                    }
+                }
+            }
+        }
+        if (requested.isEmpty()) return
+        // A partition already being unlocked, by the form, auto mount or an earlier request,
+        // refuses this request's attempt, so its standard header was not tried here. Its
+        // hidden one is not either: that only repeated the refusal (main_screen's second
+        // request was refused twice).
+        fun beingUnlocked(deviceName: String, candidate: VolumeCandidate) =
+            unlockKey(deviceName, candidate.slotKey) in unlockingPartitions.value
+        val alreadyUnlocking = requested.filter { (d, c) -> beingUnlocked(d, c) }.toSet()
+        // Held from the first pass until the second has started, so that a caller waiting for
+        // the count to reach zero does not stop between the two.
+        OtgMasterState.unlocksInFlight.incrementAndGet()
+        val remaining = java.util.concurrent.atomic.AtomicInteger(requested.size)
+        val standardPassDone = {
+            val hiddenPass = app.fayaz.otgmaster.veracrypt.MountPlan.hiddenPass(requested, hiddenHeaders) { deviceName, candidate ->
+                !isMounted(deviceName, candidate) &&
+                    (deviceName to candidate) !in alreadyUnlocking &&
+                    !beingUnlocked(deviceName, candidate)
+            }
+            if (hiddenPass.isNotEmpty()) {
+                val note = "Mount request: trying the hidden headers of " +
+                    "${hiddenPass.size} partition(s) still locked"
+                log(note)
+                android.util.Log.i("OTGMaster", note)
+                hiddenPass.forEach { (deviceName, candidate) ->
+                    unlock(deviceName, candidate, VeraCryptUnlocker.Headers.HIDDEN_ONLY) {}
+                }
+            }
+            OtgMasterState.unlocksInFlight.decrementAndGet()
+        }
+        requested.forEach { (deviceName, candidate) ->
+            unlock(deviceName, candidate, VeraCryptUnlocker.Headers.STANDARD_ONLY) {
+                if (remaining.decrementAndGet() == 0) standardPassDone()
+            }
+        }
     }
 
     /** The key [unlockingPartitions] holds for a partition while its unlock runs. */

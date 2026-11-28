@@ -207,7 +207,7 @@ object Benchmark {
                 "${OtgMasterState.mountedDrives.size} drive(s) already mounted")
             val handler = OtgMasterState.mountRequest
             if (handler == null) {
-                emit("*** no mount handler installed — is MainActivity running? ***")
+                emit("*** no mount handler installed — is this the app's main process? ***")
             } else {
                 handler.mount(mount.password, mount.pim, mount.cipher, mount.hash, mount.readOnly,
                     hiddenHeaders = false)   // timed: no hidden pass behind it
@@ -1966,7 +1966,7 @@ object Benchmark {
         val unmountAll = OtgMasterState.unmountAllRequest
         val mountReq = OtgMasterState.mountRequest
         if (unmountAll == null || mountReq == null) {
-            why("the mount handler is unavailable — MainActivity is not running, so a " +
+            why("the unmount or mount handler is unavailable (MainActivity installs the unmount one), so a " +
                 "remount cannot be performed and on-disk state cannot be judged")
             return false
         }

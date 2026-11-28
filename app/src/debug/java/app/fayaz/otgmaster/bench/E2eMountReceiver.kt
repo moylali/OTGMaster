@@ -34,7 +34,7 @@ class E2eMountReceiver : BroadcastReceiver() {
                 val password = intent.getStringExtra("password") ?: return
                 val pim = intent.getStringExtra("pim")?.toIntOrNull()
                 val handler = OtgMasterState.mountRequest
-                if (handler == null) { Log.w(TAG, "no mount handler — is MainActivity running?"); return }
+                if (handler == null) { Log.w(TAG, "no mount handler — is this the app's main process?"); return }
                 handler.mount(password, pim, intent.getStringExtra("cipher") ?: "AES", intent.getStringExtra("hash") ?: "SHA-512",
                     intent.getStringExtra("readonly")?.toBooleanStrictOrNull(),
                     hiddenHeaders = intent.getStringExtra("hidden")?.toBooleanStrictOrNull() ?: true)
