@@ -80,6 +80,78 @@ object MountCoordinator {
         mtpInFlight.clear()
         reofferInFlight.clear()
         deferredCandidates.clear()
+        // Auto mount's state, as each screen had its own (slice 3d): a relaunch tries again, and
+        // passwords typed for the previous screen are not kept for this one.
+        autoMountAttempted.clear()
+        sessionPlaintextCreds.clear()
+        loadManuallyUnmounted()
+    }
+
+    // ── Auto mount's choice (2b step 2, slice 3d) ────────────────────────────────────────────
+
+    private const val PREFS = "otgmaster_prefs"
+    private const val PREF_MANUALLY_UNMOUNTED = "manually_unmounted_devices"
+    private const val PREF_LAST_BOOT_TIME = "last_boot_time_ms"
+
+    /** Devices auto mount has tried since the current screen took over. Main thread. */
+    val autoMountAttempted: MutableSet<String> = mutableSetOf()
+
+    /**
+     * Devices the user unmounted while still connected. Auto mount leaves them alone until the
+     * device is detached and attached again. Kept in the preferences across a process restart,
+     * not across a reboot or an unplug while the app was dead. Main thread.
+     */
+    val manuallyUnmountedDevices: MutableSet<String> = mutableSetOf()
+
+    /** Credentials used this session, by device key, for re-unlocking without a prompt. Main thread. */
+    val sessionPlaintextCreds =
+        androidx.compose.runtime.snapshots.SnapshotStateMap<String, app.fayaz.otgmaster.security.CredentialStore.Credentials>()
+
+    /** The drives among [candidates] auto mount unlocks now; see [AutoMountChoice]. */
+    fun autoMountChoice(
+        candidates: List<app.fayaz.otgmaster.UsbDeviceCandidate>,
+        enabled: Boolean,
+        excluded: Set<String>,
+        hasSaved: (String, Long) -> Boolean,
+    ) = AutoMountChoice.choose(candidates, enabled, excluded, autoMountAttempted, manuallyUnmountedDevices,
+        sessionPlaintextCreds.keys.toSet(), hasSaved)
+
+    /** An Unmount by hand of a partition of [deviceKey]: auto mount leaves the device until a replug. */
+    fun markManuallyUnmounted(deviceKey: String) {
+        manuallyUnmountedDevices.add(deviceKey)
+        saveManuallyUnmounted()
+    }
+
+    private fun loadManuallyUnmounted() {
+        val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // Detect reboot: boot epoch = wall clock minus uptime. If it differs from the saved
+        // value by more than 60 s, the device was rebooted — clear the suppression set so
+        // auto-mount fires again on first open after boot.
+        val bootEpoch = System.currentTimeMillis() - android.os.SystemClock.elapsedRealtime()
+        val savedBootEpoch = prefs.getLong(PREF_LAST_BOOT_TIME, 0L)
+        if (Math.abs(bootEpoch - savedBootEpoch) > 60_000L) {
+            prefs.edit()
+                .putStringSet(PREF_MANUALLY_UNMOUNTED, emptySet())
+                .putLong(PREF_LAST_BOOT_TIME, bootEpoch)
+                .apply()
+            manuallyUnmountedDevices.clear()
+            return
+        }
+        val persisted = prefs.getStringSet(PREF_MANUALLY_UNMOUNTED, emptySet()) ?: emptySet()
+        // Drop keys whose device is no longer physically attached — it was unplugged while
+        // the app was dead, so the next plug-in should be treated as a fresh connection.
+        val currentKeys = usb.getDevices().map {
+            app.fayaz.otgmaster.usb.UsbDeviceDescriber.stableKey(it, usb.hasPermission(it))
+        }.toSet()
+        val stillConnected = persisted.filter { it in currentKeys }.toSet()
+        manuallyUnmountedDevices.clear()
+        manuallyUnmountedDevices.addAll(stillConnected)
+        if (stillConnected != persisted) saveManuallyUnmounted()
+    }
+
+    private fun saveManuallyUnmounted() {
+        appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putStringSet(PREF_MANUALLY_UNMOUNTED, manuallyUnmountedDevices.toSet()).apply()
     }
 
     /** What an unlock ended with, when it did not throw. A throw is an unlock failure. */
@@ -822,10 +894,14 @@ object MountCoordinator {
 
     /**
      * Everything a USB device going away undoes in the engine, for the devices whose stored keys
-     * [matches] accepts: Eject flags, waits for an Eject or Unmount, mounted partitions (left as
-     * disconnected cards) and probed connections.
+     * [matches] accepts: auto mount's suppression and session credentials, Eject flags, waits for
+     * an Eject or Unmount, mounted partitions (left as disconnected cards) and probed connections.
      */
     private fun dropDetached(matches: (String) -> Boolean) {
+        // The next plug-in triggers auto mount again, and passwords typed for it are not kept.
+        if (manuallyUnmountedDevices.removeAll { matches(it) }) saveManuallyUnmounted()
+        autoMountAttempted.removeAll { matches(it) }
+        sessionPlaintextCreds.keys.filter { matches(it) }.forEach { sessionPlaintextCreds.remove(it) }
         OtgMasterState.ejectedDevices.removeAll { matches(it) }
         // Unplugged while waiting to eject: nothing is left to eject.
         OtgMasterState.pendingEjects.value.keys.filter { matches(it) }.forEach { key ->
