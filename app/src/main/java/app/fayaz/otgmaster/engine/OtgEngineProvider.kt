@@ -75,6 +75,11 @@ class OtgEngineProvider : ContentProvider() {
             M_ENCRYPT -> encrypt(arg!!, extras!!, out)
             M_DISMISS_OPERATION -> onMain { MountCoordinator.dismissOperation() }
             M_REPAIR_JOURNAL -> out.putBoolean(K_RESULT, onMain { MountCoordinator.startJournalRepair(arg!!) })
+            // The live screen (slice 4h): what the engine tells it is queued in ScreenRelay.
+            M_ATTACH_SCREEN -> onMain { ScreenRelay.attach(arg!!, extras?.getBoolean(K_RESUMED) == true) }
+            M_DETACH_SCREEN -> onMain { ScreenRelay.detach(arg!!) }
+            M_SCREEN_RESUMED -> ScreenRelay.setResumed(arg!!, extras?.getBoolean(K_RESUMED) == true)
+            M_SCREEN_EVENTS -> out.putString(K_EVENTS, ScreenEvent.encode(ScreenRelay.take(arg!!)))
             else -> throw IllegalArgumentException("unknown method $method")
         }
         return out
@@ -188,6 +193,8 @@ class OtgEngineProvider : ContentProvider() {
         /** `${applicationId}.engine`, so the debug, minified and benchmark builds each have their own. */
         fun authority(ctx: Context) = "${ctx.packageName}.engine"
         fun stateUri(ctx: Context): Uri = Uri.parse("content://${authority(ctx)}/state")
+        /** Changes when events are queued for the live screen (slice 4h). */
+        fun eventsUri(ctx: Context): Uri = Uri.parse("content://${authority(ctx)}/events")
         const val M_DRIVES = "drives"
         const val K_DRIVES = "drives"
         const val M_DEVICES = "devices"
@@ -218,6 +225,9 @@ class OtgEngineProvider : ContentProvider() {
         const val K_USER_SCAN = "userScan"; const val K_QUIET = "quiet"
         const val M_FORMAT = "format"; const val M_ENCRYPT = "encrypt"; const val M_DISMISS_OPERATION = "dismissOperation"
         const val M_REPAIR_JOURNAL = "repairJournal"
+        const val M_ATTACH_SCREEN = "attachScreen"; const val M_DETACH_SCREEN = "detachScreen"
+        const val M_SCREEN_RESUMED = "screenResumed"; const val M_SCREEN_EVENTS = "screenEvents"
+        const val K_RESUMED = "resumed"; const val K_EVENTS = "events"
         const val K_FILESYSTEM = "filesystem"; const val K_LABEL = "label"; const val K_FULL = "full"; const val K_TYPE = "type"
     }
 }
@@ -276,6 +286,23 @@ class OtgEngineClient(context: Context) {
             extras.getCharArray(OtgEngineProvider.K_PASSWORD)?.fill('\u0000')
         }
     }
+
+    /** The screen named [token] is the live one; the engine's events go to it from now on. */
+    fun attachScreen(token: String, resumed: Boolean) {
+        call(OtgEngineProvider.M_ATTACH_SCREEN, token, Bundle().apply { putBoolean(OtgEngineProvider.K_RESUMED, resumed) })
+    }
+
+    /** The screen named [token] went away; a newer one stays attached. */
+    fun detachScreen(token: String) { call(OtgEngineProvider.M_DETACH_SCREEN, token) }
+
+    /** Whether the screen named [token] is in front, for the engine's own toasts and notices. */
+    fun screenResumed(token: String, resumed: Boolean) {
+        call(OtgEngineProvider.M_SCREEN_RESUMED, token, Bundle().apply { putBoolean(OtgEngineProvider.K_RESUMED, resumed) })
+    }
+
+    /** The engine's events for the screen named [token] since it last asked, oldest first. */
+    fun screenEvents(token: String): List<ScreenEvent> =
+        call(OtgEngineProvider.M_SCREEN_EVENTS, token).getString(OtgEngineProvider.K_EVENTS)?.let(ScreenEvent::decode).orEmpty()
 
     /** Replays drive [driveId]'s ext4 journal; false when it is gone or not ext4. */
     fun repairJournal(driveId: String): Boolean = call(OtgEngineProvider.M_REPAIR_JOURNAL, driveId).getBoolean(OtgEngineProvider.K_RESULT)

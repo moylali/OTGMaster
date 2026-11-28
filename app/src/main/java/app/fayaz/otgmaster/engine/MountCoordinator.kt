@@ -35,6 +35,7 @@ object MountCoordinator {
     /** Called once from OtgMasterApp.onCreate, before any activity. */
     fun init(context: Context) {
         appContext = context.applicationContext
+        ScreenRelay.init(appContext)
         registerUsbReceiver()
         if (inMainProcess()) followOperations()
     }
@@ -886,13 +887,8 @@ object MountCoordinator {
         fun devicesChanged()
         /** Whether the screen is in front, so an Eject's end needs no notification. */
         val isResumed: Boolean
-        /** [device] was plugged in; the engine has already forgotten an Eject of it. */
-        fun usbAttached(device: android.hardware.usb.UsbDevice?)
-        /**
-         * A USB device is going away, before the engine drops what it held: the screen forgets
-         * its own state for the keys [matches] accepts (null when Android did not say which).
-         */
-        fun usbDetaching(device: android.hardware.usb.UsbDevice?, matches: ((String) -> Boolean)?)
+        /** A USB device was plugged in; the engine has already forgotten an Eject of it. */
+        fun usbAttached()
         /** The phone was unlocked. */
         fun userPresent()
         /** Hidden volume protection refused a write to [volumeName]; the engine has logged and notified it. */
@@ -907,7 +903,7 @@ object MountCoordinator {
          * screen asks for the phone's lock, then has the engine unlock each partition with its
          * saved password, and calls [restoreDeferred] however the prompt ends.
          */
-        fun autoMountWanted(devices: List<app.fayaz.otgmaster.UsbDeviceCandidate>)
+        fun autoMountWanted(devices: List<DeviceSnapshot>)
     }
 
     @Volatile var screen: Screen? = null
@@ -932,7 +928,8 @@ object MountCoordinator {
                 android.content.Intent.ACTION_USER_PRESENT -> screen?.userPresent()
                 android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
                     forgetEjected(device)
-                    screen?.usbAttached(device)
+                    usbWaitSince = 0L
+                    screen?.usbAttached()
                 }
                 android.hardware.usb.UsbManager.ACTION_USB_DEVICE_DETACHED -> usbGone(device, device?.let(::detachMatcher))
             }
@@ -1173,7 +1170,8 @@ object MountCoordinator {
         device?.let { d -> permissionAskedAt.remove(d.deviceName)?.let { t ->
             log(appContext.getString(R.string.log_usb_permission_unanswered, app.fayaz.otgmaster.usb.UsbDeviceDescriber.friendlyName(d, 0), secondsSince(t) ?: 0L))
         } }
-        screen?.usbDetaching(device, matches)
+        // The wait for Android starts again with the next plug-in.
+        usbWaitSince = 0L
         if (matches != null) dropDetached(matches)
         log(appContext.getString(R.string.log_usb_device_detached))
         screen?.devicesChanged()
@@ -2209,7 +2207,7 @@ object MountCoordinator {
         }
         if (toAutoMount.isNotEmpty()) {
             toAutoMount.forEach { autoMountAttempted.add(it.deviceName) }
-            s?.autoMountWanted(toAutoMount)
+            s?.autoMountWanted(toAutoMount.map(DeviceSnapshot::of))
         }
     }
 

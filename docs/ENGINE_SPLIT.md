@@ -192,11 +192,17 @@ activity cannot move to another process while it owns that work, so:
       with their progress (`driveOperation`) and the service's notification kept by the
       engine. Encrypt's password crosses as characters and the engine wipes its copy when
       the job ends; the screen keeps one only when the user asked to offer it to the
-      password manager, which needs an activity. Left before slice 6: the benchmark's
-      mount request, the state URI watched by the screen in place of
-      the engine's direct `Screen` calls, and every read of `OtgMasterState`, the engine's
-      lists or the preferences the engine writes (SharedPreferences do not stay in step
-      across processes).
+      password manager, which needs an activity. 4h the engine's calls to the screen
+      (`ScreenRelay`, `ScreenEvent`, tested): what `MountCoordinator.Screen` says is queued
+      as events, an events URI announces them, and the screen fetches them
+      (`screenEvents`) and handles them in order on its main thread. The live screen
+      attaches with a token of its own (`attachScreen`, `detachScreen`), so an old
+      instance's detach leaves its successor attached, and reports whether it is in front
+      (`screenResumed`). The detach callback is gone: all it reset was the engine's own
+      wait clock. Left before slice 6: the benchmark's mount request, the log lines (the
+      screen's log pane is fed by `OtgMasterState.logSink`), and every read of
+      `OtgMasterState`, the engine's lists or the preferences the engine writes
+      (SharedPreferences do not stay in step across processes).
    5. *Backups and recovery* through the door: the backup dialogs, Manage backups and the
       recovery dialog read `JobStore` and `OtgMasterState` today.
    6. *The process*: `MainActivity`, its dialogs and Report issue get `android:process=":ui"`;
