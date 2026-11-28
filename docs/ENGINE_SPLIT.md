@@ -201,8 +201,11 @@ activity cannot move to another process while it owns that work, so:
       (`screenResumed`). The detach callback is gone: all it reset was the engine's own
       wait clock. The log pane is fed the same way: every line, the screen's own sent
       through the door (`log`), is recorded by the engine and comes back as an event, so
-      lines keep the order they were logged in. Left before slice 6: the benchmark's mount
-      request, and every read of
+      lines keep the order they were logged in. 4i the mount request the benchmark and
+      the E2E cases call (`OtgMasterState.mountRequest`): the engine installs it in the main
+      process and answers it through the form's unlock path, with the re-probe of held
+      connections before it; it no longer needs an activity alive. Left before slice 6:
+      every read of
       `OtgMasterState`, the engine's lists or the preferences the engine writes
       (SharedPreferences do not stay in step across processes).
    5. *Backups and recovery* through the door: the backup dialogs, Manage backups and the
