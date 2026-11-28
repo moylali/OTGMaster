@@ -33,6 +33,24 @@ to a row here.
 
 ---
 
+## 2026-11-28: acceptance, a copy survives the screen's process dying (slice 6), OnePlus 7, Drive 4
+
+The proposal's first acceptance test for 2b step 2: a copy from a mounted drive by another app
+survives killing the screens' process mid-copy, byte for byte, and fails on the code before. The
+other app is saf-probe, which reads through the documents provider with its grant on Partition 1's
+root (`75ae54f70f`). The file is `BENCH/large/seq_2100m.bin` (2,202,009,600 bytes; `e0f420b5…` in
+`D4L1EXT2.manifest`). Partition 1 was unlocked from the form each time; it mounts read-only.
+
+| Build | Killed 5 s into the copy | Result |
+|---|---|---|
+| `36f6ee8`, slice 6 (SHA-256 `d4401833…`) | the `:ui` process (`kill -9`) | the copy ran on to the end two minutes later (09:42:44 to 09:44:45): 2,202,009,600 bytes, `e0f420b5…`, **matches** the manifest. The engine's process and MountedDriveService stayed |
+| `5f9285f`, the code before (one process; SHA-256 `78967f8a…`) | the app's process, which holds the screen and the engine | the copy failed a second later: `IOException: read failed: ENOTCONN (Transport endpoint is not connected)` |
+
+Not yet: the proposal's second acceptance test (a bigwrite with `:ui` killed mid-run, then the
+laptop read-back and checkers). It writes to Drive 4, which is on the phone and owes its host check.
+
+**Written to the drive:** nothing. The second row dropped a read-only mount abruptly.
+
 ## 2026-11-28: the screens in ":ui" (slice 6), OnePlus 7, Drive 4
 
 `arch/otg-2b-6` at `36f6ee8`, **debug** (SHA-256 `d4401833…`, matched). Same phone and drive. The
