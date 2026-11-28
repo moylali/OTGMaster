@@ -33,6 +33,26 @@ to a row here.
 
 ---
 
+## 2026-11-28: Recover deleted files run by the engine, OnePlus 7, Drive 4
+
+`arch/otg-2b-4f` at slice 5a, **debug** build `0dac74f` (SHA-256 `c049036c…`, matched on the
+phone). OnePlus 7 (GM1901, LineageOS 23.2, Android 16) over Tailscale. Drive 4 (`…EF450`) was
+plugged in from before. `E2E_MOUNT` with Drive 4's password mounted 8 partitions; Partitions 9
+(BitLocker, FAT32) and 10 (BitLocker, exFAT) mounted writable.
+
+| Step | Result |
+|---|---|
+| Partition 10 (exFAT): More actions, Recover deleted files | the dialog opened; the engine's scan finished; "No deleted files found." |
+| Partition 9 (FAT32): the same | the scan finished; "No deleted files found." |
+| `E2E_UNMOUNT_ALL` | no drives |
+
+**Not checked on hardware:** the file list, previews and the copy. Neither partition has a deleted
+entry to list, and making one means writing to Drive 4 while it cannot reach the laptop for the
+host check. No E2E case covers recovery either.
+
+**Written to the drive:** nothing. The scan only reads. The host check is still owed with the
+next read-back.
+
 ## 2026-11-28: the mount request answered by the engine with no screen, OnePlus 7, Drive 4
 
 `arch/otg-2b-4f` (slices 4f to 4i), **debug** builds, since the mount request's receiver
