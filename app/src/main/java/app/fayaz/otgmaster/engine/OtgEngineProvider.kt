@@ -7,6 +7,7 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
 import app.fayaz.otgmaster.OtgMasterState
+import app.fayaz.otgmaster.veracrypt.VeraCryptUnlocker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,11 +47,51 @@ class OtgEngineProvider : ContentProvider() {
             M_CANCEL_UNMOUNT -> onMain { MountCoordinator.cancelUnmount(arg!!) }
             M_KEEP_WAITING_UNMOUNT -> onMain { MountCoordinator.keepWaitingUnmount(arg!!) }
             M_EJECT -> out.putBoolean(K_WAITING, onMain { MountCoordinator.requestEject(arg!!) })
+            M_UNLOCK -> unlock(extras!!, out)
             M_CANCEL_EJECT -> onMain { MountCoordinator.cancelEject(arg!!) }
             M_KEEP_WAITING_EJECT -> onMain { MountCoordinator.keepWaitingEject(arg!!) }
             else -> throw IllegalArgumentException("unknown method $method")
         }
         return out
+    }
+
+    /** Slice 4d: unlock and mount; blocks for the unlock, so never on the main thread. */
+    private fun unlock(b: Bundle, out: Bundle) {
+        check(android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) { "unlock blocks: call it off the main thread" }
+        val password = b.getCharArray(K_PASSWORD) ?: CharArray(0)
+        val hiddenPassword = b.getCharArray(K_HIDDEN_PASSWORD)
+        try {
+            val cipher = { n: String? -> app.fayaz.otgmaster.veracrypt.VeraCryptCipher.valueOf(n!!) }
+            val hash = { n: String? -> app.fayaz.otgmaster.veracrypt.VeraCryptHash.valueOf(n!!) }
+            val uris = { k: String -> b.getStringArrayList(k).orEmpty().map(Uri::parse) }
+            val r = MountCoordinator.ScreenUnlock(
+                deviceName = b.getString(K_DEVICE)!!,
+                candidate = SnapshotJson.candidate(org.json.JSONObject(b.getString(K_CANDIDATE)!!)),
+                password = String(password),
+                pim = if (b.containsKey(K_PIM)) b.getInt(K_PIM) else null,
+                keyfiles = uris(K_KEYFILES),
+                cipher = cipher(b.getString(K_CIPHER)), hash = hash(b.getString(K_HASH)),
+                fromCache = b.getBoolean(K_FROM_CACHE), readOnly = b.getBoolean(K_READ_ONLY),
+                saveCredentials = b.getBoolean(K_SAVE),
+                protectHidden = hiddenPassword?.let {
+                    app.fayaz.otgmaster.veracrypt.HiddenVolumeCredentials(it.copyOf(),
+                        if (b.containsKey(K_HIDDEN_PIM)) b.getInt(K_HIDDEN_PIM) else null, uris(K_HIDDEN_KEYFILES),
+                        cipher(b.getString(K_HIDDEN_CIPHER)), hash(b.getString(K_HIDDEN_HASH)))
+                },
+                veraCryptHeaders = VeraCryptUnlocker.Headers.valueOf(b.getString(K_HEADERS)!!),
+                useBackupHeader = b.getBoolean(K_BACKUP_HEADER),
+            )
+            when (val result = kotlinx.coroutines.runBlocking { MountCoordinator.unlockForScreen(r) }) {
+                is MountCoordinator.ScreenUnlockResult.Mounted -> {
+                    out.putString(K_RESULT, R_MOUNTED); out.putString(K_ID, result.driveId)
+                    out.putString(K_NAME, result.displayName); out.putBoolean(K_PROTECTED, result.protectedHidden)
+                }
+                is MountCoordinator.ScreenUnlockResult.Failed -> { out.putString(K_RESULT, R_FAILED); out.putString(K_MESSAGE, result.message) }
+                MountCoordinator.ScreenUnlockResult.NotMounted -> out.putString(K_RESULT, R_NOT_MOUNTED)
+            }
+        } finally {
+            password.fill('\u0000'); hiddenPassword?.fill('\u0000')
+        }
     }
 
     /** Runs [block] on the main thread and returns its result: directly when called there. */
@@ -84,6 +125,16 @@ class OtgEngineProvider : ContentProvider() {
         const val M_EJECT = "eject"
         const val M_CANCEL_EJECT = "cancelEject"
         const val M_KEEP_WAITING_EJECT = "keepWaitingEject"
+        const val M_UNLOCK = "unlock"
+        const val K_DEVICE = "device"; const val K_CANDIDATE = "candidate"; const val K_PASSWORD = "password"
+        const val K_PIM = "pim"; const val K_KEYFILES = "keyfiles"; const val K_CIPHER = "cipher"; const val K_HASH = "hash"
+        const val K_FROM_CACHE = "fromCache"; const val K_READ_ONLY = "readOnly"; const val K_SAVE = "save"
+        const val K_HIDDEN_PASSWORD = "hiddenPassword"; const val K_HIDDEN_PIM = "hiddenPim"
+        const val K_HIDDEN_KEYFILES = "hiddenKeyfiles"; const val K_HIDDEN_CIPHER = "hiddenCipher"; const val K_HIDDEN_HASH = "hiddenHash"
+        const val K_HEADERS = "headers"; const val K_BACKUP_HEADER = "backupHeader"
+        const val K_RESULT = "result"; const val K_ID = "id"; const val K_NAME = "name"; const val K_PROTECTED = "protected"
+        const val K_MESSAGE = "message"
+        const val R_MOUNTED = "mounted"; const val R_FAILED = "failed"; const val R_NOT_MOUNTED = "notMounted"
         /** True when an Unmount or Eject waits for a transfer instead of running now. */
         const val K_WAITING = "waiting"
     }
@@ -114,6 +165,46 @@ class OtgEngineClient(context: Context) {
     fun eject(key: String): Boolean = call(OtgEngineProvider.M_EJECT, key).getBoolean(OtgEngineProvider.K_WAITING)
     fun cancelEject(key: String) { call(OtgEngineProvider.M_CANCEL_EJECT, key) }
     fun keepWaitingEject(key: String) { call(OtgEngineProvider.M_KEEP_WAITING_EJECT, key) }
+
+    /**
+     * Unlocks and mounts [r]; blocks for the unlock, so call it off the main thread. The password
+     * crosses as characters and is cleared here once sent.
+     */
+    fun unlock(r: MountCoordinator.ScreenUnlock): MountCoordinator.ScreenUnlockResult {
+        val password = r.password.toCharArray()
+        val hiddenPassword = r.protectHidden?.password?.copyOf()
+        val extras = Bundle().apply {
+            putString(OtgEngineProvider.K_DEVICE, r.deviceName)
+            putString(OtgEngineProvider.K_CANDIDATE, SnapshotJson.candidate(r.candidate).toString())
+            putCharArray(OtgEngineProvider.K_PASSWORD, password)
+            r.pim?.let { putInt(OtgEngineProvider.K_PIM, it) }
+            putStringArrayList(OtgEngineProvider.K_KEYFILES, ArrayList(r.keyfiles.map { it.toString() }))
+            putString(OtgEngineProvider.K_CIPHER, r.cipher.name); putString(OtgEngineProvider.K_HASH, r.hash.name)
+            putBoolean(OtgEngineProvider.K_FROM_CACHE, r.fromCache); putBoolean(OtgEngineProvider.K_READ_ONLY, r.readOnly)
+            putBoolean(OtgEngineProvider.K_SAVE, r.saveCredentials)
+            r.protectHidden?.let { h ->
+                putCharArray(OtgEngineProvider.K_HIDDEN_PASSWORD, hiddenPassword)
+                h.pim?.let { putInt(OtgEngineProvider.K_HIDDEN_PIM, it) }
+                putStringArrayList(OtgEngineProvider.K_HIDDEN_KEYFILES, ArrayList(h.keyfiles.map { it.toString() }))
+                putString(OtgEngineProvider.K_HIDDEN_CIPHER, h.cipher.name); putString(OtgEngineProvider.K_HIDDEN_HASH, h.hash.name)
+            }
+            putString(OtgEngineProvider.K_HEADERS, r.veraCryptHeaders.name)
+            putBoolean(OtgEngineProvider.K_BACKUP_HEADER, r.useBackupHeader)
+        }
+        try {
+            val b = call(OtgEngineProvider.M_UNLOCK, extras = extras)
+            return when (b.getString(OtgEngineProvider.K_RESULT)) {
+                OtgEngineProvider.R_MOUNTED -> MountCoordinator.ScreenUnlockResult.Mounted(
+                    b.getString(OtgEngineProvider.K_ID)!!, b.getString(OtgEngineProvider.K_NAME)!!, b.getBoolean(OtgEngineProvider.K_PROTECTED))
+                OtgEngineProvider.R_FAILED -> MountCoordinator.ScreenUnlockResult.Failed(b.getString(OtgEngineProvider.K_MESSAGE) ?: "Unknown error")
+                else -> MountCoordinator.ScreenUnlockResult.NotMounted
+            }
+        } finally {
+            password.fill('\u0000'); hiddenPassword?.fill('\u0000')
+            extras.getCharArray(OtgEngineProvider.K_PASSWORD)?.fill('\u0000')
+            extras.getCharArray(OtgEngineProvider.K_HIDDEN_PASSWORD)?.fill('\u0000')
+        }
+    }
 
     /** The drives the unlock form offers, with the partitions each can unlock. */
     fun devices(): List<DeviceSnapshot> =
