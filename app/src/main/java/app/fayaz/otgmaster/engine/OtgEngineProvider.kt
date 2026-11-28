@@ -101,6 +101,17 @@ class OtgEngineProvider : ContentProvider() {
                 out.putString(K_CIPHER, c.cipherName); out.putString(K_HASH, c.hashName)
                 out.putLong(K_START, c.candidateStartBlock); out.putString(K_CONTAINER, c.containerType.name)
             }
+            // Report issue (5g): the drives and the log are the engine's.
+            M_FEEDBACK -> {
+                val drives = OtgMasterState.mountedDrives.toList()
+                out.putString(K_USB_MAKE, drives.firstOrNull()?.sourceDeviceDisplayName.orEmpty())
+                out.putString(K_VOLUMES, org.json.JSONArray(drives.map { d ->
+                    org.json.JSONObject().put("capacity", runCatching { d.fileSystem.capacity }.getOrNull() ?: org.json.JSONObject.NULL)
+                        .put("fileSystem", d.filesystemName).put("encryption", feedbackEncryption(d))
+                }).toString())
+                out.putStringArrayList(K_LOGS, ArrayList(OtgMasterState.recentLogs()))
+                out.putStringArrayList(K_USB_EVENTS, ArrayList(OtgMasterState.usbEvents()))
+            }
             M_SETTINGS -> {
                 out.putBoolean(K_AUTO_MOUNT, MountCoordinator.autoMountOn())
                 out.putBoolean(K_READ_ONLY, MountCoordinator.readOnlyDefault())
@@ -306,6 +317,8 @@ class OtgEngineProvider : ContentProvider() {
         const val M_USB_ATTACHED = "usbAttached"; const val M_CLEAR_EJECTED = "clearEjected"
         const val M_DISMISS_DISCONNECTED = "dismissDisconnected"
         const val M_LOG_FAILURE = "logFailure"; const val M_ANDROID_HOLDS_USB = "androidHoldsUsb"
+        const val M_FEEDBACK = "feedback"; const val K_USB_MAKE = "usbMake"; const val K_VOLUMES = "volumes"
+        const val K_LOGS = "logs"; const val K_USB_EVENTS = "usbEvents"
         const val M_SESSION_CREDENTIALS = "sessionCredentials"; const val K_CONTAINER = "container"
         const val M_SETTINGS = "settings"; const val M_SET_AUTO_MOUNT = "setAutoMount"
         const val M_SET_READ_ONLY_DEFAULT = "setReadOnlyDefault"; const val M_SET_READ_ONLY_CHOICE = "setReadOnlyChoice"
@@ -400,6 +413,27 @@ class OtgEngineClient(context: Context) {
             putString(OtgEngineProvider.K_KIND, kind); putString(OtgEngineProvider.K_REASON, app.fayaz.otgmaster.reasonOf(e))
         })
     }
+
+    private fun feedback() = call(OtgEngineProvider.M_FEEDBACK)
+
+    /** Report issue: the USB drive the first volume is on, or "". */
+    fun feedbackUsbMake(): String = feedback().getString(OtgEngineProvider.K_USB_MAKE).orEmpty()
+
+    /** Report issue: the open volumes, with no labels, serials or names. Reads each filesystem's capacity. */
+    fun feedbackVolumes(): List<app.fayaz.otgmaster.feedback.FeedbackSource.Volume> =
+        org.json.JSONArray(feedback().getString(OtgEngineProvider.K_VOLUMES) ?: "[]").let { a ->
+            (0 until a.length()).map { i ->
+                val o = a.getJSONObject(i)
+                app.fayaz.otgmaster.feedback.FeedbackSource.Volume(
+                    if (o.isNull("capacity")) null else o.getLong("capacity"), o.getString("fileSystem"), o.getString("encryption"))
+            }
+        }
+
+    /** Report issue: the recent log, oldest first. */
+    fun feedbackLogs(): List<String> = feedback().getStringArrayList(OtgEngineProvider.K_LOGS).orEmpty()
+
+    /** Report issue: the USB attach and permission lines kept beyond the log. */
+    fun feedbackUsbEvents(): List<String> = feedback().getStringArrayList(OtgEngineProvider.K_USB_EVENTS).orEmpty()
 
     /**
      * This session's credentials for [deviceKey], for the unlock form to pre-fill, or null. The
@@ -617,4 +651,14 @@ internal fun <T> onMain(block: () -> T): T {
     android.os.Handler(main).post { result.set(runCatching(block)); done.countDown() }
     done.await()
     return result.get().getOrThrow()
+}
+
+/** Report issue's name for a drive's encryption: lowercase, "none" for a plain partition. */
+internal fun feedbackEncryption(d: app.fayaz.otgmaster.MountedDrive): String = when (d.sourceVolumeCandidate?.containerType) {
+    app.fayaz.otgmaster.veracrypt.ContainerType.LUKS1 -> "luks1"
+    app.fayaz.otgmaster.veracrypt.ContainerType.LUKS2 -> "luks2"
+    app.fayaz.otgmaster.veracrypt.ContainerType.VERACRYPT -> "veracrypt"
+    app.fayaz.otgmaster.veracrypt.ContainerType.BITLOCKER -> "bitlocker"
+    app.fayaz.otgmaster.veracrypt.ContainerType.APFS -> "apfs"
+    else -> if (d.isPlain) "none" else "veracrypt"
 }

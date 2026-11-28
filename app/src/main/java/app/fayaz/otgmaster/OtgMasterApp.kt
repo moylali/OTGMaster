@@ -3,7 +3,7 @@ package app.fayaz.otgmaster
 import android.app.Application
 import app.fayaz.otgmaster.feedback.Feedback
 import app.fayaz.otgmaster.feedback.FeedbackSource
-import app.fayaz.otgmaster.veracrypt.ContainerType
+import app.fayaz.otgmaster.engine.OtgEngineClient
 
 /**
  * Process-wide wiring that must exist before any activity: Report issue's source (the screen
@@ -17,30 +17,20 @@ class OtgMasterApp : Application() {
     }
 }
 
-/** OTG Master's Report issue: its mounted drives, its log and USB events, its theme. */
+/**
+ * OTG Master's Report issue: its mounted drives, its log and USB events, its theme. The drives
+ * and the log are the engine's, asked for through its door (5g), since Report issue may run in
+ * another process (slice 6); the theme is the screens' own preference.
+ */
 class OtgFeedbackSource(private val app: Application) : FeedbackSource {
     override val appVersion: String get() = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
 
-    override fun usbMake(): String = OtgMasterState.mountedDrives.firstOrNull()?.sourceDeviceDisplayName ?: ""
+    private val engine by lazy { OtgEngineClient(app) }
 
-    override fun volumes(): List<FeedbackSource.Volume> = OtgMasterState.mountedDrives.toList().map { d ->
-        val encType = when (d.sourceVolumeCandidate?.containerType) {
-            ContainerType.LUKS1 -> "luks1"
-            ContainerType.LUKS2 -> "luks2"
-            ContainerType.VERACRYPT -> "veracrypt"
-            ContainerType.BITLOCKER -> "bitlocker"
-            ContainerType.APFS -> "apfs"
-            else -> if (d.isPlain) "none" else "veracrypt"
-        }
-        FeedbackSource.Volume(
-            capacityBytes = runCatching { d.fileSystem.capacity }.getOrNull(),
-            fileSystem = d.filesystemName,
-            encryptionType = encType,
-        )
-    }
-
-    override fun logs(): List<String> = OtgMasterState.recentLogs()
-    override fun usbEvents(): List<String> = OtgMasterState.usbEvents()
+    override fun usbMake(): String = engine.feedbackUsbMake()
+    override fun volumes(): List<FeedbackSource.Volume> = engine.feedbackVolumes()
+    override fun logs(): List<String> = engine.feedbackLogs()
+    override fun usbEvents(): List<String> = engine.feedbackUsbEvents()
     override fun themeMode(): String =
         app.getSharedPreferences("otgmaster_prefs", android.content.Context.MODE_PRIVATE).getString("theme_mode", "SYSTEM") ?: "SYSTEM"
 }
