@@ -222,7 +222,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var sharedPreferences: SharedPreferences
     private val _themeMode = mutableStateOf(ThemeMode.SYSTEM)
 
-    private lateinit var credentialStore: app.fayaz.otgmaster.security.CredentialStore
     private val autoMountEnabled = mutableStateOf(false)
     private val mountFormResetKey = mutableStateOf(0)
     /** A protected mount just finished; VeraCrypt tells the user what that means. */
@@ -612,12 +611,13 @@ class MainActivity : AppCompatActivity() {
         sharedPreferences = getSharedPreferences("otgmaster_prefs", Context.MODE_PRIVATE)
         val savedTheme = sharedPreferences.getString("theme_mode", ThemeMode.SYSTEM.name)
         _themeMode.value = ThemeMode.valueOf(savedTheme ?: ThemeMode.SYSTEM.name)
-        credentialStore = app.fayaz.otgmaster.security.CredentialStore(this)
+        // The engine owns the saved credentials (slice 4e); first use moves any from the old store.
+        app.fayaz.otgmaster.engine.MountCoordinator.credentialStore
         autoMountEnabled.value = sharedPreferences.getBoolean("auto_mount", false)
         usbAccessMode.value = app.fayaz.otgmaster.usb.UsbAccessMode.fromPref(sharedPreferences.getString(PREF_USB_ACCESS, null))
         // An Eject or Unmount that was waiting when the last instance of this activity went away.
         app.fayaz.otgmaster.engine.MountCoordinator.resumePendingWaits()
-        excludedDeviceKeys.value = credentialStore.loadExcludedKeys()
+        excludedDeviceKeys.value = engine.excluded()
         readOnlyDefault.value = sharedPreferences.getBoolean(PREF_READ_ONLY_DEFAULT, false)
         backupsHidden.value = sharedPreferences.getBoolean(PREF_BACKUPS_HIDDEN, false)
         sliderHintSeen.value = sharedPreferences.getBoolean(PREF_SLIDER_HINT_SEEN, false)
@@ -699,10 +699,7 @@ class MainActivity : AppCompatActivity() {
                         onEject = { d -> live(d)?.let { ejectTapped(it) } },
                         onCancelEject = { key -> cancelEject(key) },
                         sessionCredentials = sessionPlaintextCreds,
-                        hasCachedCreds = { deviceKey, startBlock ->
-                            if (startBlock == null) credentialStore.hasAny(deviceKey)
-                            else credentialStore.has(deviceKey, startBlock)
-                        },
+                        hasCachedCreds = { deviceKey, startBlock -> engine.hasSaved(deviceKey, startBlock) },
                         isExcluded = { deviceKey -> deviceKey in excludedDeviceKeys.value },
                         readOnlyDefault = readOnlyDefault.value,
                         onReadOnlyDefaultChange = { enabled ->
@@ -739,30 +736,12 @@ class MainActivity : AppCompatActivity() {
                         onAutoMountEnabledChange = { enabled ->
                             autoMountEnabled.value = enabled
                             sharedPreferences.edit().putBoolean("auto_mount", enabled).apply()
-                            if (!enabled) {
-                                credentialStore.clearAll()
-                                sessionPlaintextCreds.clear()
-                                appendLog(getString(R.string.log_auto_mount_credentials_cleared))
-                            }
+                            if (!enabled) engine.clearSaved()
                         },
-                        onClearAllCredentials = {
-                            credentialStore.clearAll()
-                            sessionPlaintextCreds.clear()
-                            appendLog(getString(R.string.log_auto_mount_credentials_cleared))
-                        },
-                        onClearDeviceCreds = { deviceKey ->
-                            credentialStore.deleteAll(deviceKey)
-                            sessionPlaintextCreds.remove(deviceKey)
-                            // The drive's name, not its key: the key ends in the USB serial,
-                            // and this log goes into feedback reports, which promise not to
-                            // carry it (#165).
-                            val name = OtgMasterState.mountedDrives.firstOrNull { it.sourceDeviceName == deviceKey }
-                                ?.sourceDeviceDisplayName ?: getString(R.string.log_this_drive)
-                            appendLog(getString(R.string.log_credentials_cleared_for, name))
-                        },
+                        onClearAllCredentials = { engine.clearSaved() },
+                        onClearDeviceCreds = { deviceKey -> engine.clearSaved(deviceKey) },
                         onSetExcluded = { deviceKey, excluded ->
-                            credentialStore.setExcluded(deviceKey, excluded)
-                            excludedDeviceKeys.value = credentialStore.loadExcludedKeys()
+                            excludedDeviceKeys.value = engine.setExcluded(deviceKey, excluded)
                         },
                         onQuickUnlock = { deviceName, candidate, protect, onComplete ->
                             showQuickUnlockPrompt(deviceName, candidate, protect, onComplete)
@@ -1305,9 +1284,6 @@ class MainActivity : AppCompatActivity() {
         useBackupHeader: Boolean = false,
         onComplete: () -> Unit
     ) {
-        // Once, whichever path ends it: the benchmark counts unlocks in flight by these.
-        val completed = java.util.concurrent.atomic.AtomicBoolean(false)
-        val done = { if (completed.compareAndSet(false, true)) onComplete() }
         // The engine unlocks, mounts and does the bookkeeping, through the door (slice 4d); the
         // screen shows the result.
         val request = app.fayaz.otgmaster.engine.MountCoordinator.ScreenUnlock(
@@ -1316,9 +1292,21 @@ class MainActivity : AppCompatActivity() {
             saveCredentials = autoMountEnabled.value,
             protectHidden = protectHidden, veraCryptHeaders = veraCryptHeaders, useBackupHeader = useBackupHeader,
         )
+        runUnlock(onComplete) { engine.unlock(request) }
+    }
+
+    /**
+     * Runs [unlock], a blocking call through the engine's door, off the main thread, then shows
+     * its result: the form reset, the highlight, the batched toast, the protected note and a
+     * re-probe, or "Mount failed". [onComplete] runs once, whichever way it ends; the benchmark
+     * counts unlocks in flight by it.
+     */
+    private fun runUnlock(onComplete: () -> Unit, unlock: () -> app.fayaz.otgmaster.engine.MountCoordinator.ScreenUnlockResult) {
+        val completed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val done = { if (completed.compareAndSet(false, true)) onComplete() }
         lifecycleScope.launch(Dispatchers.IO) {
             val result = try {
-                engine.unlock(request)
+                unlock()
             } catch (e: Exception) {
                 e.printStackTrace()
                 app.fayaz.otgmaster.engine.MountCoordinator.ScreenUnlockResult.Failed(e.message ?: "Unknown error")
@@ -1671,8 +1659,7 @@ class MainActivity : AppCompatActivity() {
                 // entry is dropped only when it is this partition's (it holds one per device).
                 if (deviceKey != null) {
                     withContext(Dispatchers.Main) {
-                        credentialStore.deletePartition(deviceKey, start)
-                        if (sessionPlaintextCreds[deviceKey]?.candidateStartBlock == start) sessionPlaintextCreds.remove(deviceKey)
+                        engine.forgetPartition(deviceKey, start)
                     }
                 }
                 val secs = ((System.currentTimeMillis() - t0) / 1000).toInt()
@@ -2046,7 +2033,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun filterAutoMountCandidates(candidates: List<UsbDeviceCandidate>): List<UsbDeviceCandidate> =
         app.fayaz.otgmaster.engine.MountCoordinator.autoMountChoice(candidates, autoMountEnabled.value,
-            excludedDeviceKeys.value) { key, start -> credentialStore.has(key, start) }
+            excludedDeviceKeys.value) { key, start -> app.fayaz.otgmaster.engine.MountCoordinator.hasSaved(key, start) }
 
     private fun triggerAutoMount(newCandidates: List<UsbDeviceCandidate>) {
         val toMount = filterAutoMountCandidates(newCandidates)
@@ -2073,23 +2060,16 @@ class MainActivity : AppCompatActivity() {
                 // Restore so attemptUnlock can look up displayName, and the form shows any
                 // remaining candidates while each partition mounts in the background.
                 restoreDeferredCandidates()
+                // The engine reads each partition's saved credentials now, within the prompt's
+                // window, and unlocks with them (slice 4e). Auto mount follows Settings →
+                // Read-only mode, not a choice made for this partition in the form: there is no
+                // form here to show it.
                 devices.forEach { device ->
-                    val allCreds = credentialStore.loadAll(device.deviceName)
-                    if (allCreds.isEmpty()) return@forEach
                     device.candidates.forEach { candidate ->
-                        val creds = allCreds.find { it.candidateStartBlock == candidate.startBlock }
-                            ?: return@forEach
-                        sessionPlaintextCreds[device.deviceName] = creds
-                        val cipher = app.fayaz.otgmaster.veracrypt.VeraCryptCipher.entries
-                            .find { it.name == creds.cipherName }
-                            ?: app.fayaz.otgmaster.veracrypt.VeraCryptCipher.DEFAULT
-                        val hash = app.fayaz.otgmaster.veracrypt.VeraCryptHash.entries
-                            .find { it.name == creds.hashName }
-                            ?: app.fayaz.otgmaster.veracrypt.VeraCryptHash.DEFAULT
-                        // Auto mount follows Settings → Read-only mode, not a choice made
-                        // for this partition in the form: there is no form here to show it.
-                        attemptUnlock(device.deviceName, candidate, creds.password, creds.pim.toIntOrNull(), creds.keyfileUris, cipher, hash,
-                            fromCache = true, readOnlyOverride = readOnlyDefault.value) {}
+                        runUnlock({}) {
+                            engine.unlockSaved(device.deviceName, candidate, readOnlyDefault.value, autoMountEnabled.value,
+                                protectHidden = null, autoMount = true)
+                        }
                     }
                 }
             }
@@ -2134,7 +2114,7 @@ class MainActivity : AppCompatActivity() {
         onComplete: () -> Unit,
     ) {
         val session = sessionPlaintextCreds[deviceName]?.takeIf { it.candidateStartBlock == candidate.startBlock }
-        if (session == null && !credentialStore.has(deviceName, candidate.startBlock)) {
+        if (session == null && !engine.hasSaved(deviceName, candidate.startBlock)) {
             appendLog(getString(R.string.log_credentials_none_saved))
             onComplete()
             return
@@ -2143,15 +2123,12 @@ class MainActivity : AppCompatActivity() {
         val executor = androidx.core.content.ContextCompat.getMainExecutor(this)
         val callback = object : androidx.biometric.BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: androidx.biometric.BiometricPrompt.AuthenticationResult) {
-                // Read only now: the saved password opens within 30 s of this prompt, not before it.
-                val creds = session ?: credentialStore.load(deviceName, candidate.startBlock)
-                    ?: run { onComplete(); return }
-                val cipher = app.fayaz.otgmaster.veracrypt.VeraCryptCipher.entries
-                    .find { it.name == creds.cipherName } ?: app.fayaz.otgmaster.veracrypt.VeraCryptCipher.DEFAULT
-                val hash = app.fayaz.otgmaster.veracrypt.VeraCryptHash.entries
-                    .find { it.name == creds.hashName } ?: app.fayaz.otgmaster.veracrypt.VeraCryptHash.DEFAULT
-                attemptUnlock(deviceName, candidate, creds.password, creds.pim.toIntOrNull(),
-                    creds.keyfileUris, cipher, hash, fromCache = true, protectHidden = protect, onComplete = onComplete)
+                // The engine reads it only now: the saved password opens within 30 s of this
+                // prompt, not before it (slice 4e).
+                runUnlock(onComplete) {
+                    engine.unlockSaved(deviceName, candidate, isPartitionReadOnly(deviceName, candidate.startBlock),
+                        autoMountEnabled.value, protect, autoMount = false)
+                }
             }
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) { onComplete() }
             override fun onAuthenticationFailed() {}

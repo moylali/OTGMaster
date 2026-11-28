@@ -1033,6 +1033,73 @@ object MountCoordinator {
     /** The saved passwords, which only the phone's lock opens. */
     val credentialStore by lazy { app.fayaz.otgmaster.security.CredentialStore(appContext) }
 
+    // Saved credentials (slice 4e): the screen asks, the engine reads and writes them, so a saved
+    // password is loaded and used only here.
+
+    /** Whether [deviceKey] has a saved password, for one partition or ([startBlock] null) any. */
+    fun hasSaved(deviceKey: String, startBlock: Long?): Boolean =
+        if (startBlock == null) credentialStore.hasAny(deviceKey) else credentialStore.has(deviceKey, startBlock)
+
+    /** Auto mount turned off, or Clear all: every saved password and this session's go. */
+    fun clearSavedCredentials() {
+        credentialStore.clearAll()
+        sessionPlaintextCreds.clear()
+        log(appContext.getString(R.string.log_auto_mount_credentials_cleared))
+    }
+
+    /** Clear for one drive: its saved passwords and this session's. */
+    fun clearSavedCredentials(deviceKey: String) {
+        credentialStore.deleteAll(deviceKey)
+        sessionPlaintextCreds.remove(deviceKey)
+        // The drive's name, not its key: the key ends in the USB serial, and this log goes into
+        // feedback reports, which promise not to carry it (#165).
+        val name = OtgMasterState.mountedDrives.firstOrNull { it.sourceDeviceName == deviceKey }
+            ?.sourceDeviceDisplayName ?: appContext.getString(R.string.log_this_drive)
+        log(appContext.getString(R.string.log_credentials_cleared_for, name))
+    }
+
+    /** A partition was erased: credentials saved for the old volume would now only fail. */
+    fun forgetPartitionCredentials(deviceKey: String, startBlock: Long) {
+        credentialStore.deletePartition(deviceKey, startBlock)
+        // The session holds one entry per device: dropped only when it is this partition's.
+        if (sessionPlaintextCreds[deviceKey]?.candidateStartBlock == startBlock) sessionPlaintextCreds.remove(deviceKey)
+    }
+
+    /** Auto mount leaves [deviceKey] alone, or not; returns the excluded keys now. */
+    fun setExcluded(deviceKey: String, excluded: Boolean): Set<String> {
+        credentialStore.setExcluded(deviceKey, excluded)
+        return credentialStore.loadExcludedKeys()
+    }
+
+    fun excludedKeys(): Set<String> = credentialStore.loadExcludedKeys()
+
+    /**
+     * Unlocks [candidate] with its saved credentials, after the screen's fingerprint or PIN
+     * prompt: the saved password opens within 30 s of it, so it is read only now. Quick unlock
+     * prefers this session's entry; auto mount ([autoMount]) reads the saved one and keeps it
+     * for the session, and says nothing when the partition has none, as it skipped those.
+     */
+    suspend fun unlockSaved(
+        deviceName: String, candidate: VolumeCandidate, readOnly: Boolean, saveCredentials: Boolean,
+        protectHidden: app.fayaz.otgmaster.veracrypt.HiddenVolumeCredentials?, autoMount: Boolean,
+    ): ScreenUnlockResult {
+        val creds = withContext(Dispatchers.Main) {
+            if (autoMount) {
+                credentialStore.loadAll(deviceName).find { it.candidateStartBlock == candidate.startBlock }
+                    ?.also { sessionPlaintextCreds[deviceName] = it }
+            } else {
+                sessionPlaintextCreds[deviceName]?.takeIf { it.candidateStartBlock == candidate.startBlock }
+                    ?: credentialStore.load(deviceName, candidate.startBlock)
+            }
+        } ?: return ScreenUnlockResult.NotMounted
+        val cipher = app.fayaz.otgmaster.veracrypt.VeraCryptCipher.entries.find { it.name == creds.cipherName }
+            ?: app.fayaz.otgmaster.veracrypt.VeraCryptCipher.DEFAULT
+        val hash = app.fayaz.otgmaster.veracrypt.VeraCryptHash.entries.find { it.name == creds.hashName }
+            ?: app.fayaz.otgmaster.veracrypt.VeraCryptHash.DEFAULT
+        return unlockForScreen(ScreenUnlock(deviceName, candidate, creds.password, creds.pim.toIntOrNull(), creds.keyfileUris,
+            cipher, hash, fromCache = true, readOnly = readOnly, saveCredentials = saveCredentials, protectHidden = protectHidden))
+    }
+
     /** The key [unlockingPartitions] holds for a partition while its unlock runs. */
     fun unlockKey(deviceName: String, slot: Any) = "$deviceName@$slot"
 
