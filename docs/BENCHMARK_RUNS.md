@@ -33,6 +33,37 @@ to a row here.
 
 ---
 
+## 2026-11-28: backups through the engine's door, OnePlus 7, Drive 4
+
+`arch/otg-2b-4f` at slice 5b, **debug** build `c9b0471` (SHA-256 `de2b91ad…`, matched on the
+phone). OnePlus 7 (GM1901, LineageOS 23.2, Android 16) over Tailscale. Drive 4 (`…EF450`) was
+plugged in from before; `E2E_MOUNT` with its password mounted 8 partitions. The backup read
+Partition 1 (LUKS1, ext2, mounted read-only) and wrote to the phone, so nothing was written to
+Drive 4. Every step went through the screens, not a debug receiver.
+
+| Step | Result |
+|---|---|
+| Partition 1, More actions, Back up: the device list | the phone and the 8 partitions, read from the engine's drive snapshots |
+| Swap; source `BENCH/edge` on Partition 1, target `Documents/otgtest` on the phone, Incremental, a typed password, Back up now (create in the engine) | progress dialog; "22 files, 3.7 MB added" |
+| On the laptop: the repository pulled, `restic check --read-data` (restic 0.18.1) | no errors; 1 snapshot (`1db009e9`, 67.213 MiB) |
+| `restic restore latest`, each file's SHA-256 against `D4L1EXT2.manifest` | 22 of 22 match, nothing extra |
+| Manage backups, Reminders: the job | ends, "Next: Tomorrow", last result, "1 snapshot(s)" |
+| Frequency Daily → Weekly (`backupSetInterval`) | "Next: Sat, Dec 5"; `jobs.json` holds `intervalHours` 168 |
+| Back up now from the row | "22 files, 0 B added"; the row then says "2 snapshot(s)" |
+| History | both runs, newest first; snapshot `1db009e9` matches restic's |
+| Mount from History (`backupMount`, then `justMountedId` on the main screen) | the main screen opened its slider on Backups (1), "edge (backup)", toast "Mounted: edge (backup)" |
+| More actions, Verify backup | "Repository OK: 2 snapshots, 22 data blobs read and verified" |
+| More actions, Restore newest into `Documents/otgtest` (`backupRestoreLatest`) | "Restored 22 files (67.2 MB)"; SHA-256 of the 22 files on the phone match the manifest |
+| More actions, Remove reminder, confirm (`backupRemove`) | "No backup reminders yet."; `jobs.json` is `[]` |
+| `E2E_UNMOUNT_ALL`; `Documents/otgtest` deleted | |
+
+**Not checked on hardware:** Show password (it needs the phone's pattern or a fingerprint), Enter
+password, Select existing, Mount backup on a picked folder, and the due and recreate prompts. The
+E2E backup cases cover those under a PIN. The log pane was not read back: its scroll box did not
+scroll over adb.
+
+**Written to the drive:** nothing (Partition 1 is read-only).
+
 ## 2026-11-28: Recover deleted files run by the engine, OnePlus 7, Drive 4
 
 `arch/otg-2b-4f` at slice 5a, **debug** build `0dac74f` (SHA-256 `c049036c…`, matched on the
