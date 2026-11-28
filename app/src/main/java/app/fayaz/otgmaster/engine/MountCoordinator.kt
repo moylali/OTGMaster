@@ -54,6 +54,11 @@ object MountCoordinator {
     val deviceCandidates = androidx.compose.runtime.mutableStateOf<List<app.fayaz.otgmaster.UsbDeviceCandidate>>(emptyList())
     /** A probe is running; set and read on the main thread. */
     @Volatile var isProbingDevices = false
+    /**
+     * The emulator's disk is being probed. A second probe while the disk was still flushing
+     * after an exFAT unmount was slow and gave a different FileBlockDevice, which left a stale
+     * accessibility node in the form (UiAutomator StaleObjectException).
+     */
     @Volatile var isQemuProbing = false
     /** Partitions with an unlock started and not finished. */
     val unlockingPartitions = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
@@ -63,23 +68,30 @@ object MountCoordinator {
     val deferredCandidates = LinkedHashMap<String, app.fayaz.otgmaster.UsbDeviceCandidate>()
     val mtpInFlight: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     val reofferInFlight: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    /**
+     * Plain partitions being mounted right now, as "deviceKey@startBlock".
+     *
+     * A mount is asynchronous and only lands in mountedDrives at the end, so "is it
+     * mounted?" alone let two callers mount the same partition. Samsung M30, drive D:
+     * the auto-mount on launch was still in flight when the benchmark's mount
+     * request asked for p2, and p2 ended up mounted twice — two independent ext4
+     * instances over one filesystem, one of which then took the write test.
+     */
     val plainMountsInFlight: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /**
-     * Forgets what a screen's own coroutines tracked: probes, unlocks, plain and MTP mounts and
-     * re-offers in flight, and candidates held behind its auto-mount prompt. Those run in the
-     * activity's scope and are cancelled with it, often before they could clear their entry, so a
-     * new screen starts from none, as it did when this state was the activity's. Unmounts and
-     * Ejects run in the process scope and are kept.
+     * Forgets what a screen's own coroutines tracked: unlocks in flight. Those run in the
+     * activity's scope and are cancelled with it, so a new screen starts from none, as it did
+     * when this state was the activity's. Re-offers (slice 3c), probes and plain and MTP mounts
+     * (slice 4f) run in the process scope and clear their own flags, as Unmounts and Ejects do,
+     * so they are kept. Candidates held behind the old screen's
+     * auto-mount prompt go back to the form: that prompt is gone, and clearing them left their
+     * drive open but offered nowhere.
      */
     fun forgetScreenWork() {
-        isProbingDevices = false
-        isQemuProbing = false
         unlockingPartitions.value = emptySet()
-        plainMountsInFlight.clear()
-        mtpInFlight.clear()
-        reofferInFlight.clear()
-        deferredCandidates.clear()
+        restoreDeferred()
+        lastNoDeviceHints = null
         // Auto mount's state, as each screen had its own (slice 3d): a relaunch tries again, and
         // passwords typed for the previous screen are not kept for this one.
         autoMountAttempted.clear()
@@ -691,12 +703,21 @@ object MountCoordinator {
          * its own state for the keys [matches] accepts (null when Android did not say which).
          */
         fun usbDetaching(device: android.hardware.usb.UsbDevice?, matches: ((String) -> Boolean)?)
-        /** Android granted the permission [requestPermission] asked for; the engine has logged it. */
-        fun usbPermissionGranted(device: android.hardware.usb.UsbDevice)
         /** The phone was unlocked. */
         fun userPresent()
         /** Hidden volume protection refused a write to [volumeName]; the engine has logged and notified it. */
         fun hiddenProtectionTriggered(volumeName: String)
+        /**
+         * A scan mounted drives with no form: plain partitions and MTP storages, by id. [names]
+         * are the drives' names for the "Mounted" toast; empty for MTP, which says nothing.
+         */
+        fun drivesMounted(ids: List<String>, names: List<String>)
+        /**
+         * Auto mount would unlock [devices], which are held back from the form meanwhile: the
+         * screen asks for the phone's lock, then has the engine unlock each partition with its
+         * saved password, and calls [restoreDeferred] however the prompt ends.
+         */
+        fun autoMountWanted(devices: List<app.fayaz.otgmaster.UsbDeviceCandidate>)
     }
 
     @Volatile var screen: Screen? = null
@@ -810,7 +831,9 @@ object MountCoordinator {
         if (device != null && granted) {
             log(appContext.getString(R.string.log_usb_permission_granted, device.deviceName) +
                 (waited?.let { " " + appContext.getString(R.string.log_usb_permission_after, it) } ?: ""))
-            screen?.usbPermissionGranted(device)
+            // Opened only while a screen is up, as before the scan moved here (slice 4f): a drive
+            // plugged in with none waits for the next one.
+            if (screen != null) permissionGranted(device)
         } else {
             log(appContext.getString(R.string.log_usb_permission_denied_for,
                 device?.let { app.fayaz.otgmaster.usb.UsbDeviceDescriber.friendlyName(it, 0) } ?: "the USB device", waited ?: 0L))
@@ -852,7 +875,15 @@ object MountCoordinator {
         OtgMasterState.ejectedDevices.removeAll { it != QEMU_DEVICE_KEY && vendorProductOf(it) !in attachedIds }
     }
 
-    /** True while any partition of [key] is still being unmounted. */
+    /**
+     * True while any partition of [key] is still being unmounted.
+     *
+     * Each unmount calls a scan when it finishes, including the first of
+     * several on one device. Re-opening the device then gave it a second connection
+     * while the remaining partitions were still flushing through the first, and the
+     * new connection claiming the interface is what kills the old one. Waiting for
+     * the last unmount to finish costs nothing: that one refreshes too.
+     */
     fun isUnmounting(key: String): Boolean = (pendingUnmounts[key] ?: 0) > 0
 
     /**
@@ -1728,6 +1759,351 @@ object MountCoordinator {
             device.copy(candidates = kept, hiddenPartitions = device.hiddenPartitions + (device.candidates.size - kept.size))
         }
         return Classified(purePlain + mixed, pureEncrypted + mixedEncrypted)
+    }
+
+    // ── Scan (2b step 2, slice 4f) ───────────────────────────────────────────────────────────
+    // What the screen's refreshDevices did after its own gates (on screen, the notifications
+    // question): which attached devices to open, MTP phones and cameras, the emulator's disk,
+    // plain partitions mounted at once, and the rest offered to the form or to auto mount. The
+    // screen asks for it through the door. The probes run in the process scope rather than the
+    // activity's, so a screen closed mid-probe no longer cancels one that has already opened a
+    // drive; their in-flight flags are cleared by the probes themselves.
+
+    private const val PREF_AUTO_MOUNT = "auto_mount"
+    private const val PREF_READ_ONLY_DEFAULT = "read_only_default"
+    private const val PREF_READ_ONLY_CHOICES = "read_only_partitions"
+
+    private fun prefs() = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /** Settings → Auto mount. */
+    fun autoMountOn(): Boolean = prefs().getBoolean(PREF_AUTO_MOUNT, false)
+
+    /**
+     * Whether a partition mounted with no form (a plain one, or one auto mount opens) is
+     * read-only: its own choice from the unlock form if it has one, else Settings → Read-only mode.
+     */
+    fun readOnlyFor(deviceKey: String, startBlock: Long): Boolean {
+        val key = "$deviceKey@$startBlock"
+        val p = prefs()
+        val choice = p.getStringSet(PREF_READ_ONLY_CHOICES, emptySet()).orEmpty()
+            .firstOrNull { it.substringBeforeLast('|', "") == key }?.endsWith("|1")
+        return choice ?: p.getBoolean(PREF_READ_ONLY_DEFAULT, false)
+    }
+
+    /** The hints last logged for an empty device list, so a scan does not repeat them. */
+    private var lastNoDeviceHints: List<app.fayaz.otgmaster.usb.UsbHostDiagnosis.Hint>? = null
+
+    /**
+     * Looks at what is attached and opens what the USB access setting [mode] allows: [userScan]
+     * is a tap on Scan, which opens drives whatever the setting says. Main thread; the opening
+     * and probing run on IO.
+     */
+    fun scan(userScan: Boolean, mode: app.fayaz.otgmaster.usb.UsbAccessMode) {
+        val devices = usb.getDevices()
+        log(appContext.getString(R.string.log_found_usb_devices, devices.size))
+        val mountedDeviceKeys = OtgMasterState.mountedDrives.mapNotNull { it.sourceDeviceName }.toSet()
+
+        // Drop any opened, not-yet-mounted device that is no longer attached.
+        dropStaleConnections(devices)
+        if (devices.none { app.fayaz.otgmaster.usb.UsbDeviceDescriber.isMassStorageDevice(it) } &&
+            !java.io.File("/dev/block/sda").canRead()) {
+            rememberAndroidVolumes()
+        }
+        reofferPartlyMounted()
+
+        if (devices.isEmpty()) {
+            val qemuAlreadyHandled = QEMU_DEVICE_KEY in mountedDeviceKeys || QEMU_DEVICE_KEY in openedDevices || isQemuProbing
+            if (!qemuAlreadyHandled) {
+                val sda = java.io.File("/dev/block/sda")
+                if (sda.exists() && sda.canRead()) {
+                    if (QEMU_DEVICE_KEY in OtgMasterState.ejectedDevices || !mayOpenDrives(mode, userScan)) return
+                    probeQemuAndOffer(sda)
+                    return
+                }
+                deviceCandidates.value = emptyList()
+                log(appContext.getString(R.string.log_no_usb_devices))
+                logNoDeviceHints()
+            }
+            return
+        }
+        lastNoDeviceHints = null
+
+        // Manual means nothing is opened before a Scan; Android does not mount phones and cameras.
+        if (userScan || mode != app.fayaz.otgmaster.usb.UsbAccessMode.MANUAL) {
+            mountMtpDevices(devices, mountedDeviceKeys)
+        }
+
+        // Devices not already mounted, not already in the form unprobed, and that expose a
+        // mass-storage interface (skips USB hubs, keyboards and the like).
+        val candidateDevices = devices.filter {
+            val key = app.fayaz.otgmaster.usb.UsbDeviceDescriber.stableKey(it, usb.hasPermission(it))
+            key !in mountedDeviceKeys && key !in openedDevices && !isUnmounting(key) &&
+                key !in OtgMasterState.ejectedDevices && app.fayaz.otgmaster.usb.UsbDeviceDescriber.isMassStorageDevice(it)
+        }
+        if (candidateDevices.isEmpty()) {
+            usbHint.value = null
+            return
+        }
+        if (!mayOpenDrives(mode, userScan)) return
+
+        val deviceNeedingPermission = candidateDevices.firstOrNull { !usb.hasPermission(it) }
+        if (deviceNeedingPermission != null) requestPermission(deviceNeedingPermission) else probeAttached()
+    }
+
+    /** Android granted the USB permission for [device]: a phone or camera goes to MTP, a drive is opened. Main thread. */
+    fun permissionGranted(device: android.hardware.usb.UsbDevice) {
+        if (app.fayaz.otgmaster.mtp.MtpSession.isMtpDevice(device) &&
+            !app.fayaz.otgmaster.usb.UsbDeviceDescriber.isMassStorageDevice(device)) {
+            mountMtpDevices(listOf(device), OtgMasterState.mountedDrives.mapNotNull { it.sourceDeviceName }.toSet())
+        } else probeAttached()
+    }
+
+    /**
+     * Says why the phone may be listing no USB device: "Found 0 USB devices" was the whole log in
+     * several reports (#8, #23, #26). Logged once until it changes.
+     */
+    private fun logNoDeviceHints() {
+        val state = runCatching { app.fayaz.otgmaster.usb.UsbHostDiagnosis.read(appContext) }.getOrNull() ?: return
+        val hints = app.fayaz.otgmaster.usb.UsbHostDiagnosis.hints(state)
+        if (hints == lastNoDeviceHints) return
+        lastNoDeviceHints = hints
+        for (hint in hints) log(when (hint) {
+            app.fayaz.otgmaster.usb.UsbHostDiagnosis.Hint.NO_HOST_SUPPORT -> appContext.getString(R.string.log_hint_no_usb_host)
+            app.fayaz.otgmaster.usb.UsbHostDiagnosis.Hint.CONNECTED_TO_COMPUTER -> appContext.getString(R.string.log_hint_connected_to_computer)
+            app.fayaz.otgmaster.usb.UsbHostDiagnosis.Hint.CHARGING_FROM_PORT -> appContext.getString(R.string.log_hint_charging_from_port)
+            app.fayaz.otgmaster.usb.UsbHostDiagnosis.Hint.OTG_SWITCH -> appContext.getString(R.string.log_hint_otg_switch, state.manufacturer)
+            app.fayaz.otgmaster.usb.UsbHostDiagnosis.Hint.OTG_SWITCH_OFF -> appContext.getString(R.string.log_hint_otg_switch_off)
+        })
+    }
+
+    /**
+     * Another phone or a camera over USB (MTP/PTP): each storage it reports is mounted read-only
+     * as a drive. The phone must be unlocked and set to "File transfer"; if Android's own
+     * file-transfer service already holds the device, opening fails and the log says so.
+     */
+    private fun mountMtpDevices(devices: List<android.hardware.usb.UsbDevice>, mountedKeys: Set<String>) {
+        for (d in devices) {
+            if (!app.fayaz.otgmaster.mtp.MtpSession.isMtpDevice(d) ||
+                app.fayaz.otgmaster.usb.UsbDeviceDescriber.isMassStorageDevice(d)) continue
+            val has = usb.hasPermission(d)
+            val key = app.fayaz.otgmaster.usb.UsbDeviceDescriber.stableKey(d, has)
+            if (key in mountedKeys || !mtpInFlight.add(key)) continue
+            if (!has) {
+                mtpInFlight.remove(key)
+                requestPermission(d)
+                return
+            }
+            OtgMasterState.appScope.launch(Dispatchers.IO) {
+                try {
+                    val drives = mountMtp(d, key)
+                    withContext(Dispatchers.Main) { screen?.drivesMounted(drives.map { it.id }, emptyList()) }
+                } catch (e: Exception) {
+                    OtgMasterState.logFailure("mtp",
+                        "Could not open ${app.fayaz.otgmaster.usb.UsbDeviceDescriber.friendlyName(d, 0)} over MTP", e)
+                } finally {
+                    mtpInFlight.remove(key)
+                }
+            }
+        }
+    }
+
+    /** Opens and probes the emulator's disk, mounts its first plain partition, and offers the rest. */
+    private fun probeQemuAndOffer(sda: java.io.File) {
+        isQemuProbing = true
+        OtgMasterState.appScope.launch(Dispatchers.IO) {
+            try {
+                val qemuCandidate = probeQemu(sda)
+                val plainPartitions = qemuCandidate.plainPartitions
+                withContext(Dispatchers.Main) {
+                    isQemuProbing = false
+                    if (plainPartitions.isNotEmpty()) mountPlainPartition(qemuCandidate, plainPartitions.first())
+                    // Plain partitions out, so the form shows only what is encrypted (as for USB drives).
+                    val plainStarts = plainPartitions.map { it.startBlock }.toSet()
+                    val encrypted = qemuCandidate.candidates.filter { !it.isIn(plainStarts) }
+                    if (encrypted.isNotEmpty()) {
+                        log(appContext.getString(R.string.log_found_candidates_qemu, encrypted.size))
+                        offer(listOf(qemuCandidate.copy(candidates = encrypted)), replaceForm = true)
+                    }
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+                withContext(Dispatchers.Main) {
+                    isQemuProbing = false
+                    log(appContext.getString(R.string.log_error_probing_qemu_candidates, e.reason()))
+                }
+            }
+        }
+    }
+
+    /**
+     * Opens and probes every attached drive not already mounted, open or waiting for an unmount,
+     * adding what it finds to the form rather than replacing it, so an unlock in progress on one
+     * drive is not disturbed by a second one appearing. [quietIfNone]: say nothing when every
+     * attached drive is already open. Main thread; the work runs on IO.
+     */
+    fun probeAttached(quietIfNone: Boolean = false) {
+        // Rapid repeated ATTACHED broadcasts (a flaky OTG connection re-enumerating) could
+        // otherwise start several probes racing to open the same device, giving duplicate form
+        // entries that mostly lose the race for the connection and end up broken.
+        if (isProbingDevices) return
+        isProbingDevices = true
+        OtgMasterState.appScope.launch(Dispatchers.IO) {
+            try {
+                val excludeKeys = OtgMasterState.mountedDrives.mapNotNull { it.sourceDeviceName }.toSet() +
+                    openedDevices.keys + pendingUnmounts.filterValues { it > 0 }.keys + OtgMasterState.ejectedDevices
+                val run = try {
+                    openAndProbe(excludeKeys, knownVolumes(), deviceCandidates.value.size)
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                    withContext(Dispatchers.Main) { log(appContext.getString(R.string.log_error_probing_candidates, e.reason())) }
+                    return@launch
+                }
+                withContext(Dispatchers.Main) { applyProbe(run, quietIfNone) }
+            } finally {
+                withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) { isProbingDevices = false }
+            }
+        }
+    }
+
+    /** What [probeAttached] found, applied on the main thread: plain partitions mounted, the rest offered. */
+    private fun applyProbe(run: ProbeRun, quietIfNone: Boolean) {
+        // Every device not opened says why, whether or not another one opened.
+        run.notOpened.forEach { log(appContext.getString(R.string.log_could_not_open_device, it)) }
+        if (run.devices.isEmpty()) {
+            // Every attached device was already open. If any are held for an auto-mount prompt
+            // that never resolved, show them, so Scan works as a way back.
+            if (deferredCandidates.isNotEmpty()) restoreDeferred()
+            else if (!quietIfNone && run.notOpened.isEmpty()) log(appContext.getString(R.string.log_could_not_open_block_device))
+            return
+        }
+        run.androidHad.forEach(::reportTakenFromAndroid)
+        run.skipped.forEach(::log)
+        val existingKeys = deviceCandidates.value.map { it.deviceName }.toSet()
+        val (uniqueNew, duplicates) = run.devices.partition { it.deviceName !in existingKeys }
+        // Close the redundant connections opened for drives already in the form by now.
+        duplicates.forEach { it.blockDevice.close() }
+
+        val classified = classify(uniqueNew)
+        classified.withPlain.forEach { candidate ->
+            openedDevices[candidate.deviceName] = candidate.blockDevice
+            candidate.plainPartitions.forEach { mountPlainPartition(candidate, it) }
+        }
+        val encryptedNew = classified.encrypted
+        encryptedNew.forEach { openedDevices[it.deviceName] = it.blockDevice }
+        if (encryptedNew.isNotEmpty()) {
+            log(appContext.getString(R.string.log_probed_devices, encryptedNew.joinToString(", ") { it.displayName }))
+            offer(encryptedNew)
+        }
+    }
+
+    /**
+     * Newly probed drives with partitions to unlock: auto mount takes those it can (the screen
+     * asks for the phone's lock first), and the form shows the rest. Those auto mount takes are
+     * held back from the form while the prompt is up, so it does not flash behind it, and come
+     * back through [restoreDeferred] however the prompt ends. With no screen there is no prompt,
+     * so everything goes to the form for the next one. [replaceForm]: the emulator's disk, the
+     * only drive there is, replaces whatever the form held, as it always did.
+     */
+    private fun offer(newCandidates: List<app.fayaz.otgmaster.UsbDeviceCandidate>, replaceForm: Boolean = false) {
+        val s = screen
+        val toAutoMount = if (s == null) emptyList() else
+            autoMountChoice(newCandidates, autoMountOn(), excludedKeys()) { key, start -> hasSaved(key, start) }
+        val names = toAutoMount.map { it.deviceName }.toSet()
+        newCandidates.filter { it.deviceName in names }.forEach { deferredCandidates[it.deviceName] = it }
+        val forForm = newCandidates.filter { it.deviceName !in names }
+        if (replaceForm) {
+            if (forForm.isNotEmpty()) deviceCandidates.value = forForm
+        } else {
+            val shown = deviceCandidates.value.map { it.deviceName }.toSet()
+            deviceCandidates.value = deviceCandidates.value + forForm.filter { it.deviceName !in shown }
+        }
+        if (toAutoMount.isNotEmpty()) {
+            toAutoMount.forEach { autoMountAttempted.add(it.deviceName) }
+            s?.autoMountWanted(toAutoMount)
+        }
+    }
+
+    /** Puts back in the form anything held for an auto-mount prompt, less any partition mounted since. Main thread; safe to repeat. */
+    fun restoreDeferred() {
+        if (deferredCandidates.isEmpty()) return
+        val shown = deviceCandidates.value.map { it.deviceName }.toSet()
+        // Mounted partitions, not devices: testing the device threw away every still-locked
+        // partition on a drive with any partition mounted. On a drive with plain ext4 on p2 and
+        // VeraCrypt on p1, auto-mounting p2 made p1 unreachable: cancelling the prompt left the
+        // form saying "No USB drives available to mount" with the drive plugged in.
+        val mountedPartitions = OtgMasterState.mountedDrives.mapNotNull { drive ->
+            val start = drive.sourceVolumeCandidate?.startBlock ?: return@mapNotNull null
+            drive.sourceDeviceName?.let { it to start }
+        }.toSet()
+        val toRestore = deferredCandidates.values.mapNotNull { device ->
+            if (device.deviceName in shown) return@mapNotNull null
+            val remaining = device.candidates.filter { (device.deviceName to it.startBlock) !in mountedPartitions }
+            if (remaining.isEmpty()) null else device.copy(candidates = remaining)
+        }
+        deferredCandidates.clear()
+        if (toRestore.isNotEmpty()) deviceCandidates.value = deviceCandidates.value + toRestore
+    }
+
+    /**
+     * Mounts the plain partition [plain] of [candidate], read-only as [readOnlyFor] says, and
+     * tells the screen. Main thread; the mount runs on IO.
+     */
+    fun mountPlainPartition(candidate: app.fayaz.otgmaster.UsbDeviceCandidate, plain: PlainPartition) {
+        val mountKey = "${candidate.deviceName}@${plain.startBlock}"
+        val alreadyMounted = OtgMasterState.mountedDrives.any {
+            it.isPlain && it.sourceDeviceName == candidate.deviceName && it.partitionLabel == plain.label
+        }
+        if (alreadyMounted || !plainMountsInFlight.add(mountKey)) {
+            android.util.Log.i("OTGMaster", "mountPlainPartition: ${plain.label} already mounted or mounting, skipped")
+            return
+        }
+        val deviceDisplayName = candidate.displayName
+        log("Mounting ${plain.filesystemName} on $deviceDisplayName…")
+        OtgMasterState.appScope.launch(Dispatchers.IO) {
+            try {
+                // Read-only mode covers plain drives too (#165): they mount with no form.
+                val mountedDrive = mountPlain(candidate.deviceName, deviceDisplayName, candidate.blockDevice, plain,
+                    readOnlyFor(candidate.deviceName, plain.startBlock))
+                withContext(Dispatchers.Main) {
+                    pushShortcut(mountedDrive)
+                    screen?.drivesMounted(listOf(mountedDrive.id), listOf(deviceDisplayName))
+                    log(appContext.getString(R.string.log_mounted_successfully, deviceDisplayName,
+                        mountedDrive.fileSystem.capacity / (1024 * 1024)))
+                    // openedDevices keeps the connection: on a drive with encrypted partitions
+                    // too, those still need it. The last unlock or the unplug closes it.
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+                withContext(Dispatchers.Main) {
+                    screen?.toast("Mount failed: ${e.message ?: "Unknown error"}", false)
+                    log("Failed to mount ${candidate.displayName}: ${e.reason()}")
+                }
+            } finally {
+                // Only after addDrive (or the failure): from then on mountedDrives answers.
+                plainMountsInFlight.remove(mountKey)
+            }
+        }
+    }
+
+    /**
+     * Says that taking a drive cut Android off mid-use. With USB access on Always the app takes
+     * a drive as it appears, and Android may have mounted a partition of it by then (vold mounts
+     * ext4 about 10 s after a plug-in on the OnePlus 7), or be checking one; Scan takes a drive
+     * Android mounted after an Eject. The kernel then drops the disk under Android, and a file
+     * it was writing can be left incomplete. [openAndProbe] lists Android's volumes just before
+     * it claims the drive, and this runs for each once the claim has succeeded: in the log, on
+     * screen, and as an Android toast when the screen is not in front.
+     *
+     * Not Android's own volume callback: a volume lost that way leaves the list the callback
+     * reports from, so its last states never arrive (Galaxy Tab A9+, Android 16: mounted,
+     * ejecting, unmounted, bad_removal, of which the app heard none).
+     */
+    private fun reportTakenFromAndroid(volumeName: String) {
+        val message = appContext.getString(R.string.usb_taken_from_android, volumeName)
+        log(message)
+        val s = screen
+        s?.toast(message, false)
+        if (s?.isResumed != true) android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_LONG).show()
     }
 
     /** Adds a freshly mounted drive to the list, says if it is read-only, tells the Files app. */

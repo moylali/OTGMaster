@@ -179,8 +179,16 @@ activity cannot move to another process while it owns that work, so:
       forgetting credentials, the form's candidates, the connection) is the engine's; 4e
       (`652ce8f`) saved credentials: the engine reads them after the screen's prompt
       (`unlockSaved`) and clears or excludes them, so a saved password never reaches the
-      screen. Left before slice 6: Scan and the probes as commands, Format, Encrypt,
-      journal repair, MTP and plain mounts, the state URI watched by the screen in place of
+      screen. 4f Scan (`scan`, `probe`, `restoreDeferred`): what `refreshDevices` did after
+      its two screen gates is the engine's `scan`, from the attached-device list to MTP
+      storages, the emulator disk, plain partitions mounted at once and the rest offered.
+      The engine reads the Auto mount and read-only settings itself, answers a USB
+      permission grant without the screen, and hands auto mount's drives to the screen
+      (`Screen.autoMountWanted`) only for the fingerprint prompt. Probes and plain and MTP
+      mounts run in the process scope, so a screen closed mid-probe no longer cancels one
+      that has opened a drive; drives held behind a closed screen's prompt go back to the
+      form instead of being dropped. Left before slice 6: Format, Encrypt, journal repair,
+      the benchmark's mount request, the state URI watched by the screen in place of
       the engine's direct `Screen` calls, and every read of `OtgMasterState`, the engine's
       lists or the preferences the engine writes (SharedPreferences do not stay in step
       across processes).
