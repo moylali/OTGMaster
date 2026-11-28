@@ -12,7 +12,7 @@ class SnapshotJsonTest {
         sourceDeviceDisplayName = "PNY USB 3.2.1 FD", isPlain = false, partitionLabel = "Partition 1",
         filesystemName = "ext2", containerType = ContainerType.LUKS1, readOnlyReason = "ext2 is read-only",
         isHiddenOrOuter = true, volumeTypeLabel = "Outer", partitionKey = "5451:4102:071C@2048",
-        isBackup = false, browseOnly = false, needsJournalRecovery = true,
+        isBackup = false, browseOnly = false, needsJournalRecovery = true, canRecover = true,
     )
     private val sparse = full.copy(id = "b", sourceDeviceName = null, sourceDeviceDisplayName = null, isPlain = true,
         containerType = null, readOnlyReason = null, isHiddenOrOuter = false, volumeTypeLabel = null,

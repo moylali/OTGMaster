@@ -1711,7 +1711,7 @@ fun OtgMasterApp(
     var backupsTarget by remember { mutableStateOf<app.fayaz.otgmaster.engine.DriveSnapshot?>(null) }
     var enableBackupsFor by remember { mutableStateOf<app.fayaz.otgmaster.engine.DriveSnapshot?>(null) }
     var recoveryTarget by remember { mutableStateOf<app.fayaz.otgmaster.engine.DriveSnapshot?>(null) }
-    recoveryTarget?.let { d -> liveDrive(d.id) }?.let { d -> app.fayaz.otgmaster.ui.RecoveryDialog(d, onDismiss = { recoveryTarget = null }) }
+    recoveryTarget?.let { d -> app.fayaz.otgmaster.ui.RecoveryDialog(d, onDismiss = { recoveryTarget = null }) }
     val backupJobs by app.fayaz.otgmaster.backup.JobStore.get(androidx.compose.ui.platform.LocalContext.current).jobs.collectAsState()
     backupTarget?.let { d ->
         app.fayaz.otgmaster.ui.BackupSetupDialog(d.id, d.name, onDismiss = { backupTarget = null })
@@ -2010,7 +2010,7 @@ fun OtgMasterApp(
                                         if (backupsHidden) enableBackupsFor = drive else backupTarget = drive
                                     })
                                     add(app.fayaz.otgmaster.ui.DriveAction("recovery_action", stringResource(R.string.recovery_action),
-                                        liveDrive(drive.id).let { live -> if (live == null) stringResource(R.string.recovery_not_supported) else app.fayaz.otgmaster.ui.recoveryUnavailable(live, stringResource(R.string.recovery_not_supported)) }) { recoveryTarget = drive })
+                                        app.fayaz.otgmaster.ui.recoveryUnavailable(drive, stringResource(R.string.recovery_not_supported))) { recoveryTarget = drive })
                                     val driveJobs = app.fayaz.otgmaster.ui.jobsForDrive(backupJobs, drive.id)
                                     if (driveJobs.isNotEmpty() && !backupsHidden) {
                                         add(app.fayaz.otgmaster.ui.DriveAction("backups_action",

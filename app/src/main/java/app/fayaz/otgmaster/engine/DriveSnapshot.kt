@@ -32,6 +32,8 @@ data class DriveSnapshot(
     val browseOnly: Boolean,
     /** An ext4 journal that needs replaying before the volume can be written. */
     val needsJournalRecovery: Boolean,
+    /** Its deleted files can be listed and recovered (FAT32 and exFAT on a block device); slice 5a. */
+    val canRecover: Boolean = false,
 ) {
     val isReadOnly: Boolean get() = readOnlyReason != null
 
@@ -54,6 +56,7 @@ data class DriveSnapshot(
             browseOnly = d.fileSystem is app.fayaz.otgmaster.mtp.MtpStorageFileSystem ||
                 d.fileSystem is app.fayaz.otgmaster.backup.restic.ResticFileSystem,
             needsJournalRecovery = (d.fileSystem as? app.fayaz.otgmaster.ext4.Ext4FileSystem)?.needsJournalRecovery == true,
+            canRecover = RecoveryJobs.canRecover(d),
         )
     }
 }
