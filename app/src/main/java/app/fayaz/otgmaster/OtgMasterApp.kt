@@ -14,7 +14,15 @@ class OtgMasterApp : Application() {
         super.onCreate()
         Feedback.source = OtgFeedbackSource(this)
         app.fayaz.otgmaster.engine.MountCoordinator.init(this)
+        // The screens' process (slice 6): it keeps the engine's process at its own rank while it has a screen.
+        if (processName().endsWith(":ui")) {
+            registerActivityLifecycleCallbacks(app.fayaz.otgmaster.engine.EngineHoldService.Holder(this))
+        }
     }
+
+    private fun processName(): String =
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) getProcessName()
+        else runCatching { java.io.File("/proc/self/cmdline").readText().substringBefore('\u0000') }.getOrDefault("")
 }
 
 /**
