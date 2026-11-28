@@ -59,6 +59,13 @@ class OtgEngineProvider : ContentProvider() {
             M_UNLOCK_SAVED -> unlockSaved(extras!!, out)
             M_CANCEL_EJECT -> onMain { MountCoordinator.cancelEject(arg!!) }
             M_KEEP_WAITING_EJECT -> onMain { MountCoordinator.keepWaitingEject(arg!!) }
+            // Scan (slice 4f): the engine opens, probes and mounts or offers; the screen asks.
+            M_SCAN -> onMain {
+                MountCoordinator.scan(extras?.getBoolean(K_USER_SCAN) == true,
+                    app.fayaz.otgmaster.usb.UsbAccessMode.fromPref(arg))
+            }
+            M_PROBE -> onMain { MountCoordinator.probeAttached(quietIfNone = extras?.getBoolean(K_QUIET) == true) }
+            M_RESTORE_DEFERRED -> onMain { MountCoordinator.restoreDeferred() }
             else -> throw IllegalArgumentException("unknown method $method")
         }
         return out
@@ -174,6 +181,8 @@ class OtgEngineProvider : ContentProvider() {
         const val K_START = "start"; const val K_EXCLUDED = "excluded"; const val K_AUTO_MOUNT = "autoMount"
         /** True when an Unmount or Eject waits for a transfer instead of running now. */
         const val K_WAITING = "waiting"
+        const val M_SCAN = "scan"; const val M_PROBE = "probe"; const val M_RESTORE_DEFERRED = "restoreDeferred"
+        const val K_USER_SCAN = "userScan"; const val K_QUIET = "quiet"
     }
 }
 
@@ -188,6 +197,22 @@ class OtgEngineClient(context: Context) {
 
     private fun call(method: String, arg: String? = null, extras: Bundle? = null): Bundle =
         ctx.contentResolver.call(uri, method, arg, extras) ?: Bundle()
+
+    /**
+     * Looks at what is attached and opens what the USB access setting [mode] allows, or everything
+     * for a tap on Scan ([userScan]). Returns at once; the probing runs in the engine.
+     */
+    fun scan(userScan: Boolean, mode: app.fayaz.otgmaster.usb.UsbAccessMode) {
+        call(OtgEngineProvider.M_SCAN, mode.prefValue, Bundle().apply { putBoolean(OtgEngineProvider.K_USER_SCAN, userScan) })
+    }
+
+    /** Opens and probes the attached drives not yet open; [quietIfNone] says nothing when there are none. */
+    fun probe(quietIfNone: Boolean = false) {
+        call(OtgEngineProvider.M_PROBE, null, Bundle().apply { putBoolean(OtgEngineProvider.K_QUIET, quietIfNone) })
+    }
+
+    /** Puts back in the form the drives held for an auto-mount prompt that has ended. */
+    fun restoreDeferred() { call(OtgEngineProvider.M_RESTORE_DEFERRED) }
 
     /** The mounted drives, in mount order. */
     fun drives(): List<DriveSnapshot> =
