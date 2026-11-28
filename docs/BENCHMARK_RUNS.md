@@ -33,6 +33,32 @@ to a row here.
 
 ---
 
+## 2026-11-28: the screen's direct reads through the door (5c, 5d), OnePlus 7, Drive 4
+
+`arch/otg-2b-4f`, **debug** builds. OnePlus 7 (GM1901, LineageOS 23.2, Android 16) over Tailscale,
+Drive 4 (`…EF450`) plugged in from before. `E2E_MOUNT` with Drive 4's password, hidden headers off,
+sent with the app stopped.
+
+| Step | Build | Result |
+|---|---|---|
+| Cold `E2E_MOUNT`, no screen | `7ae10b4` (SHA-256 `431ec38c…`, matched) | **the process died within a second**: IllegalStateException "Reading a state that was created after the snapshot was taken" in ScreenStateDoor.changes. The provider started following the states before Application.onCreate, so MountCoordinator's states were created inside snapshotFlow's snapshot. Fixed in `83b13d6` |
+| Repeated | `83b13d6` (SHA-256 `cc6c504a…`, matched) | no crash; 10 candidates probed and 10 unlocks started. Then Android's cached-app freezer froze the process ("freezing 20242") about 10 s into the first LUKS1 key derivation; nothing mounted and no service for 200 s. This predates the branch: the service starts only once a drive mounts (see ENGINE_SPLIT, slice 6) |
+| The app opened | `83b13d6` | the process was unfrozen; the service was up within about 30 s; Drives (8) |
+| Cards: free space (`space` through the door) | `83b13d6` | "Used: 3.4 GB / Free: 2.1 GB" on Partition 1 and the others |
+| Partition 1 (read-only ext2), More actions | `83b13d6` | Back up only, as before the change |
+| Partition 9 (BitLocker, FAT32), More actions | `83b13d6` | Format, Encrypt, Back up, Recover deleted files |
+| Partition 9, Format: the form (snapshot size, `suggestedLabel` through the door), dismissed with Back | `83b13d6` | Size 5.5 GB, "BITLOCKER · FAT32", label `D4BLFAT32`; not confirmed |
+| Partition 1, Eject | `83b13d6` | "This also unmounts the 7 other partitions on this drive." (counted from the screen's snapshots); Cancel |
+| Partition 1, Open Files app (by id) | `83b13d6` | Files opened at the volume's root (BENCH, lost+found) |
+| Settings, Read-only mode on, then off (`setReadOnlyDefault`) | `83b13d6` | `read_only_default` true, then false, in the engine's `otgmaster_prefs.xml` |
+| Partition 2, Unmount | `83b13d6` | Drives (7) |
+| `E2E_UNMOUNT_ALL` (now the engine's hook) | `83b13d6` | "unmountAll: main thread entered after 1ms … done in 97ms, 0 drive(s) still listed"; the service stopped |
+
+**Not checked on hardware:** a disconnected card (needs an unplug), a waiting Unmount or Eject,
+a Format or Encrypt running (the ScreenState operation), the USB access hint.
+
+**Written to the drive:** nothing. No Format was confirmed; every mount was an unlock and an unmount.
+
 ## 2026-11-28: backups through the engine's door, OnePlus 7, Drive 4
 
 `arch/otg-2b-4f` at slice 5b, **debug** build `c9b0471` (SHA-256 `de2b91ad…`, matched on the
