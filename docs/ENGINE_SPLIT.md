@@ -238,10 +238,15 @@ activity cannot move to another process while it owns that work, so:
       Compose states in the engine, and a process with no screen sends no apply
       notifications, so the engine registers a global write observer that sends them.
       A new screen's takeover, a USB attach, Scan's clearing of ejected devices and
-      dismissing a disconnected card are door calls. **Open:** the session credentials
-      that pre-fill the unlock form hold a plaintext password; in ":ui" the screen would
-      need a copy through the door, or the pre-fill would change to an "unlock with this
-      session's password" that keeps it in the engine. Asked of the owner.
+      dismissing a disconnected card are door calls. 5d: Auto mount, Read-only mode and
+      each partition's read-only choice are written by the engine in its process and set
+      through the door (preferences do not stay in step across processes). 5e: the
+      session credentials that pre-fill the unlock form. ScreenState says only which
+      partition of each device has them; the form's copy is fetched through the door when
+      that changes, with the password as a char array that the screen clears. Quick
+      unlock asks ScreenState, not the map. **Open, for the owner:** the alternative keeps
+      the password in the engine alone ("unlock with this session's password", with no
+      pre-filled field), which changes the form.
    6. *The process*: `MainActivity`, its dialogs and Report issue get `android:process=":ui"`;
       the provider, the services, the receivers and the benchmark stay in the default
       process. Then the acceptance tests above.
