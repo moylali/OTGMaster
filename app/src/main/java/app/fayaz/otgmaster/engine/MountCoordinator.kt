@@ -85,6 +85,70 @@ object MountCoordinator {
         autoMountAttempted.clear()
         sessionPlaintextCreds.clear()
         loadManuallyUnmounted()
+        // The USB access gate's, likewise (slice 3e): the wait for Android starts again.
+        usbHint.value = null
+        usbWaitSince = 0L
+        usbWaitJob?.cancel()
+        usbWaitJob = null
+    }
+
+    // ── The USB access setting's gate (2b step 2, slice 3e) ──────────────────────────────────
+
+    private const val PREF_KNOWN_VOLUMES = "known_removable_volumes"
+    /** Debug builds only: the E2E cases say whether Android holds the drive. */
+    private const val PREF_TEST_ANDROID_HOLDS = "test_android_holds_usb"
+
+    /** Why an attached drive is not being opened, as a string resource; null if it is. The screen shows it. */
+    val usbHint = androidx.compose.runtime.mutableStateOf<Int?>(null)
+    /** When the current wait for Android began, elapsedRealtime; 0 for none. Main thread. */
+    var usbWaitSince = 0L
+    private var usbWaitJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * Whether the USB access setting [mode] lets the app open attached drives now, and says why
+     * not. While it waits for Android, a re-check is scheduled that asks the screen to probe
+     * again. Main thread.
+     */
+    fun mayOpenDrives(mode: app.fayaz.otgmaster.usb.UsbAccessMode, userScan: Boolean): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (usbWaitSince == 0L) usbWaitSince = now
+        val decision = app.fayaz.otgmaster.usb.UsbAccess.decide(mode, userScan, now - usbWaitSince) { androidHoldsUsb() }
+        val hint = when (decision) {
+            app.fayaz.otgmaster.usb.UsbAccess.Decision.OPEN -> null
+            app.fayaz.otgmaster.usb.UsbAccess.Decision.WAIT -> R.string.usb_hint_waiting
+            app.fayaz.otgmaster.usb.UsbAccess.Decision.LEAVE_UNTIL_SCAN -> R.string.usb_hint_manual
+            app.fayaz.otgmaster.usb.UsbAccess.Decision.LEFT_WITH_ANDROID -> R.string.usb_hint_android
+        }
+        if (hint != null && hint != usbHint.value) log(appContext.getString(hint))
+        usbHint.value = hint
+        if (decision == app.fayaz.otgmaster.usb.UsbAccess.Decision.WAIT && usbWaitJob?.isActive != true) {
+            usbWaitJob = OtgMasterState.appScope.launch(Dispatchers.Main) {
+                kotlinx.coroutines.delay(app.fayaz.otgmaster.usb.UsbAccess.ANDROID_WAIT_MS - (now - usbWaitSince) + 100)
+                screen?.devicesChanged()
+            }
+        }
+        return decision == app.fayaz.otgmaster.usb.UsbAccess.Decision.OPEN
+    }
+
+    /** Whether Android has a removable volume mounted that it did not have before the drive came. */
+    fun androidHoldsUsb(): Boolean {
+        val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (app.fayaz.otgmaster.BuildConfig.DEBUG && prefs.contains(PREF_TEST_ANDROID_HOLDS)) {
+            return prefs.getBoolean(PREF_TEST_ANDROID_HOLDS, false)
+        }
+        return app.fayaz.otgmaster.usb.UsbAccess.androidHolds(
+            app.fayaz.otgmaster.usb.UsbAccess.removableVolumes(appContext), knownVolumes())
+    }
+
+    /** The removable volumes Android had with no drive attached. */
+    fun knownVolumes(): Set<String> =
+        appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getStringSet(PREF_KNOWN_VOLUMES, emptySet()).orEmpty()
+
+    /** No drive attached: what Android has mounted now is its own (SD card), and nothing waits. */
+    fun rememberAndroidVolumes() {
+        appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putStringSet(PREF_KNOWN_VOLUMES, app.fayaz.otgmaster.usb.UsbAccess.removableVolumes(appContext)).apply()
+        usbHint.value = null
     }
 
     // ── Auto mount's choice (2b step 2, slice 3d) ────────────────────────────────────────────
