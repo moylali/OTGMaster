@@ -2279,6 +2279,26 @@ object MountCoordinator {
     /** Settings → Auto mount. */
     fun autoMountOn(): Boolean = prefs().getBoolean(PREF_AUTO_MOUNT, false)
 
+    // The settings the engine reads are written here, in its process, and the screen sets them
+    // through the door (5d): preferences do not stay in step across processes, so a value the
+    // screen wrote from ":ui" would not be seen by the engine's copy of the file.
+
+    fun setAutoMount(on: Boolean) { prefs().edit().putBoolean(PREF_AUTO_MOUNT, on).apply() }
+
+    /** Settings → Read-only mode: the default for any partition with no choice of its own. */
+    fun readOnlyDefault(): Boolean = prefs().getBoolean(PREF_READ_ONLY_DEFAULT, false)
+
+    fun setReadOnlyDefault(on: Boolean) { prefs().edit().putBoolean(PREF_READ_ONLY_DEFAULT, on).apply() }
+
+    /** Each partition's own read-only choice from the unlock form, as "deviceKey@startBlock|0" or "…|1". */
+    fun readOnlyChoices(): Set<String> = prefs().getStringSet(PREF_READ_ONLY_CHOICES, emptySet()).orEmpty()
+
+    fun setReadOnlyChoice(deviceKey: String, startBlock: Long, readOnly: Boolean) {
+        val key = "$deviceKey@$startBlock"
+        val updated = readOnlyChoices().filterNot { it.substringBeforeLast('|', "") == key }.toSet() + "$key|${if (readOnly) 1 else 0}"
+        prefs().edit().putStringSet(PREF_READ_ONLY_CHOICES, updated).apply()
+    }
+
     /**
      * Whether a partition mounted with no form (a plain one, or one auto mount opens) is
      * read-only: its own choice from the unlock form if it has one, else Settings → Read-only mode.
