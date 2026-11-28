@@ -968,15 +968,9 @@ object MountCoordinator {
         sessionPlaintextCreds.keys.filter { matches(it) }.forEach { sessionPlaintextCreds.remove(it) }
         OtgMasterState.ejectedDevices.removeAll { matches(it) }
         // Unplugged while waiting to eject: nothing is left to eject.
-        OtgMasterState.pendingEjects.value.keys.filter { matches(it) }.forEach { key ->
-            OtgMasterState.pendingEjects.value = OtgMasterState.pendingEjects.value - key
-            OtgMasterState.driveWatchers.remove("eject:$key")?.cancel()
-        }
+        OtgMasterState.pendingEjects.value.keys.filter { matches(it) }.forEach(::dropPendingEject)
         // Nor to unmount.
-        OtgMasterState.mountedDrives.filter { it.sourceDeviceName?.let(matches) == true }.forEach { d ->
-            OtgMasterState.pendingUnmounts.value = OtgMasterState.pendingUnmounts.value - d.id
-            OtgMasterState.driveWatchers.remove("unmount:${d.id}")?.cancel()
-        }
+        OtgMasterState.mountedDrives.filter { it.sourceDeviceName?.let(matches) == true }.forEach { dropPendingUnmount(it.id) }
         // A drive still mounted here was not unmounted first: pulled out, or dropped by itself,
         // which on bus-powered SSD enclosures is usually the phone's port browning out under load
         // (issue #50). Its card stays, marked disconnected.
@@ -1030,6 +1024,134 @@ object MountCoordinator {
         // The in-app banner is invisible to someone copying in Files, which is where a drop
         // mid-transfer happens.
         if (s?.isResumed != true) android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    // ── Unmount and Eject that wait for a transfer (2b step 2, slice 4c) ─────────────────────
+    // A copy in Files or a backup running against the drive is not cut off part way: the
+    // request waits, in OtgMasterState.pendingUnmounts / pendingEjects, until nothing needs the
+    // drive. The screen shows its dialogs while an entry is pending; these run the waits.
+
+    /** An Unmount by hand of [drive]: auto mount leaves its device until a replug. */
+    fun unmountByHand(drive: MountedDrive, onTornDown: (() -> Unit)? = null) {
+        drive.sourceDeviceName?.let(::markManuallyUnmounted)
+        unmount(drive, disconnected = false, onTornDown = onTornDown)
+    }
+
+    /** Unmount of drive [id], now if nothing needs it; returns true if it waits instead. Main thread. */
+    fun requestUnmount(id: String): Boolean {
+        val drive = OtgMasterState.mountedDrives.find { it.id == id } ?: return false
+        if (!drivesBusy(listOf(drive))) { unmountByHand(drive); return false }
+        OtgMasterState.pendingUnmounts.value = OtgMasterState.pendingUnmounts.value +
+            (drive.id to app.fayaz.otgmaster.PendingUnmount(drive.id, drive.name))
+        log(appContext.getString(R.string.log_unmount_waiting, drive.name))
+        watchPendingUnmount(drive.id)
+        return true
+    }
+
+    /** Runs the wait for every pending Unmount and Eject without one, as after a new screen. */
+    fun resumePendingWaits() {
+        OtgMasterState.pendingEjects.value.keys.forEach(::watchPendingEject)
+        OtgMasterState.pendingUnmounts.value.keys.forEach(::watchPendingUnmount)
+    }
+
+    private fun watchPendingUnmount(id: String) {
+        val key = "unmount:$id"
+        if (OtgMasterState.driveWatchers[key]?.isActive == true) return
+        OtgMasterState.driveWatchers[key] = OtgMasterState.appScope.launch {
+            val gate = app.fayaz.otgmaster.usb.IdleGate()
+            while (true) {
+                kotlinx.coroutines.delay(500)
+                val pending = OtgMasterState.pendingUnmounts.value[id] ?: return@launch
+                val drive = OtgMasterState.mountedDrives.find { it.id == id }
+                if (drive == null) {
+                    dropPendingUnmount(id)
+                    return@launch
+                }
+                if (gate.ready(drivesBusy(listOf(drive)), android.os.SystemClock.elapsedRealtime())) {
+                    OtgMasterState.driveWatchers.remove(key)
+                    dropPendingUnmount(id)
+                    // "Unmounted" means safe to unplug, so it waits for the teardown, as Eject's
+                    // message does. Saying it when unmount returns came before the filesystem was
+                    // flushed and closed.
+                    unmountByHand(drive) {
+                        val done = appContext.getString(R.string.unmount_done)
+                        val s = screen
+                        s?.toast(done, true)
+                        if (pending.notify || s?.isResumed != true) {
+                            app.fayaz.otgmaster.MountedDriveService.driveEjected(appContext, pending.title,
+                                done, R.string.notification_unmounted_title)
+                        }
+                    }
+                    return@launch
+                }
+            }
+        }
+    }
+
+    fun dropPendingUnmount(id: String) {
+        OtgMasterState.pendingUnmounts.value = OtgMasterState.pendingUnmounts.value - id
+        OtgMasterState.driveWatchers.remove("unmount:$id")?.cancel()
+    }
+
+    /** Cancel on the busy dialog: the drive stays mounted. */
+    fun cancelUnmount(id: String) {
+        val pending = OtgMasterState.pendingUnmounts.value[id] ?: return
+        dropPendingUnmount(id)
+        log(appContext.getString(R.string.log_unmount_cancelled, pending.title))
+    }
+
+    /** Dismiss on the busy dialog: keeps waiting, and a notification will say when it has unmounted. */
+    fun keepWaitingUnmount(id: String) {
+        OtgMasterState.pendingUnmounts.value[id]?.let {
+            OtgMasterState.pendingUnmounts.value = OtgMasterState.pendingUnmounts.value + (id to it.copy(notify = true))
+        }
+    }
+
+    /** Eject of USB device [key], now if nothing needs it; returns true if it waits instead. Main thread. */
+    fun requestEject(key: String): Boolean {
+        if (!deviceBusy(key)) { ejectNow(key, notify = false); return false }
+        val title = ejectTargets(key).firstNotNullOfOrNull { it.sourceDeviceDisplayName } ?: key
+        OtgMasterState.pendingEjects.value = OtgMasterState.pendingEjects.value +
+            (key to app.fayaz.otgmaster.PendingEject(key, title))
+        log(appContext.getString(R.string.log_eject_waiting, title))
+        watchPendingEject(key)
+        return true
+    }
+
+    /** Ejects [key] at the first moment nothing needs it; new transfers just move that moment. */
+    private fun watchPendingEject(key: String) {
+        val wkey = "eject:$key"
+        if (OtgMasterState.driveWatchers[wkey]?.isActive == true) return
+        OtgMasterState.driveWatchers[wkey] = OtgMasterState.appScope.launch {
+            val gate = app.fayaz.otgmaster.usb.IdleGate()
+            while (true) {
+                kotlinx.coroutines.delay(500)
+                val pending = OtgMasterState.pendingEjects.value[key] ?: return@launch
+                if (gate.ready(deviceBusy(key), android.os.SystemClock.elapsedRealtime())) {
+                    ejectNow(key, pending.notify)
+                    return@launch
+                }
+            }
+        }
+    }
+
+    fun dropPendingEject(key: String) {
+        OtgMasterState.pendingEjects.value = OtgMasterState.pendingEjects.value - key
+        OtgMasterState.driveWatchers.remove("eject:$key")?.cancel()
+    }
+
+    /** Cancel on the busy dialog: nothing is ejected. */
+    fun cancelEject(key: String) {
+        val pending = OtgMasterState.pendingEjects.value[key] ?: return
+        dropPendingEject(key)
+        log(appContext.getString(R.string.log_eject_cancelled, pending.title))
+    }
+
+    /** Dismiss on the busy dialog: keeps waiting, and a notification will say when it has ejected. */
+    fun keepWaitingEject(key: String) {
+        OtgMasterState.pendingEjects.value[key]?.let {
+            OtgMasterState.pendingEjects.value = OtgMasterState.pendingEjects.value + (key to it.copy(notify = true))
+        }
     }
 
     /** The drives an Eject of the USB device [key] takes with it. */
