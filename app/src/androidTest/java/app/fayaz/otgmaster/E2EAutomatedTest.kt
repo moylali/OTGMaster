@@ -8,6 +8,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import android.util.Log
 import app.fayaz.otgmaster.backup.BackupExecutor
@@ -5518,11 +5519,22 @@ class E2EAutomatedTest {
             // Not [timeout] (5 s): after a remount the app re-probes the drive before the top
             // bar shows it, and on a busy emulator that took longer. "no drive icon on the top
             // bar" failed that way in the 0.5.2, 0.5.3 and 0.5.4 runs, then passed on the retry.
-            val icon = device.wait(Until.findObject(By.descStartsWith("Mounted:")), 30_000L)
-            if (icon == null) captureScreen("no_mounted_icon")
-            assertNotNull("no drive icon on the top bar", icon)
-            icon!!.click()
-            assertNotNull("the icon did not open the slider", device.wait(Until.findObject(By.desc("mounted_drawer")), timeout))
+            // The app opens the slider itself after a mount, and that can land after the
+            // check above. The open slider then covers the icon, so wait for either one.
+            // In 0cc6bd5's E2E, m_luks2_4k_fat32 failed twice and m_luks2_fat32 once
+            // this way: every screen dump showed the slider open and no icon.
+            var icon: UiObject2? = null
+            val deadline = android.os.SystemClock.uptimeMillis() + 30_000L
+            while (android.os.SystemClock.uptimeMillis() < deadline && !sliderOpen()) {
+                icon = device.wait(Until.findObject(By.descStartsWith("Mounted:")), 1_000L)
+                if (icon != null) break
+            }
+            if (!sliderOpen()) {
+                if (icon == null) captureScreen("no_mounted_icon")
+                assertNotNull("no drive icon on the top bar", icon)
+                icon!!.click()
+                assertNotNull("the icon did not open the slider", device.wait(Until.findObject(By.desc("mounted_drawer")), timeout))
+            }
         }
         // With backups disabled the slider is one list, without tabs.
         if (bkContext.getSharedPreferences("otgmaster_prefs", Context.MODE_PRIVATE).getBoolean("backups_hidden", false)) return
