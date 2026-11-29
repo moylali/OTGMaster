@@ -33,6 +33,31 @@ to a row here.
 
 ---
 
+## Commit hashes after the merge of #234
+
+#234 (AES Crypt version 3 in Container Master) was rebase-merged; the tree at `e3fcf2e` is the
+PR head's.
+
+| In the PR | On `main` | |
+|---|---|---|
+| `bbc0155` | `e3fcf2e` | feat(aescrypt): AES Crypt version 3 files (AES Crypt 4) open in Container Master |
+
+## 2026-11-29: host check of Drive 4 after the 11-28 OnePlus runs
+
+Drive 4 (`…EF450`) read back on the laptop (`read_matrix_drive.sh`), then
+`verify_matrix_drive.py` with the LUKS2 4K tweak fix's `luks_payload.py`. Drive 4's 4K
+partitions were converted to the corrected tweak on 11-28. This closes the host check owed by the
+11-28 sections on Drive 4: #224's slices, slice 6's screens in `:ui`, the copy acceptance, and
+the LUKS2 4K fix's read-only runs.
+
+| Partitions | Verdict | Files | Changed vs baseline |
+|---|---|---|---|
+| D4{L1,L2,L4,VC}EXT{2,3} (8) | CLEAN, checker clean | all (21678 to 21971 each) | 0 MiB |
+| D4BLFAT32 | CLEAN | 20918/20918 | 2652 MiB: earlier runs' `big.bin` (2,200,000,000 B, OK) and 20 reports |
+| D4BLEXFAT | CLEAN | 21073/21073 | 2501 MiB: earlier runs' `big.bin` (OK) and 18 reports |
+
+**Drive 4: ALL CLEAN.**
+
 ## Commit hashes after the merge of #224
 
 #224 (slices 4f to 5g of the engine split) was rebase-merged, so `main` has new hashes; the
@@ -65,6 +90,44 @@ before that branch was rebased onto `ae3d317`, so their hashes appear in neither
 | `1071880e` | `01c8508a` | refactor(engine): Report issue reads the drives and the log through the door (5g) |
 | `73ffebd6` | `3325a535` | docs: #222's hash table |
 
+## 2026-11-29: acceptance, a write survives the screen's process dying (slice 6), OnePlus 7, Drive 2/2
+
+The proposal's second acceptance test for 2b step 2. A bigwrite runs in the engine, and the
+screens' process (`:ui`) is killed mid-write with `su -c kill -9`, since the bench build is not
+debuggable. Drive 2/2 (`…EF451`), D2L2EXFAT (LUKS2, 512-byte sectors, exFAT), `tests=bigwrite`,
+**benchmark** builds.
+
+These builds are slice 6 with the LUKS2 4K tweak fix (`fc67086`) cherry-picked on top, on the
+test branch `bench/slice6-luksfix`. The benchmark unlocks every partition of the drive, and
+slice 6 alone would have unlocked D2/2's two LUKS2-4K partitions with the old tweak. The fix
+touches only the 4K tweak; D2L2EXFAT uses 512-byte sectors.
+
+| Build | `:ui` killed | Result |
+|---|---|---|
+| `1ea3b11` (slice 6 `53885ab` + the fix; SHA-256 `d52a1ca4…`) | no | bigwrite: 2,200,000,000 bytes at 9.44 MB/s; after remount **matches** (31.72 MB/s); ALL PASSED (tree skipped, 557 MB free) |
+| `1ea3b11` | yes, 41 s into the write (`:ui` 14655; engine 14668 stayed) | the write finished (9.07 MB/s). The remount unmounted everything, which stopped the mounted-drive service; its restart was refused (`ForegroundServiceStartNotAllowedException`), and the engine dropped to procState 19, **`isFrozen=true`**, mid-unlock. No further log for 25 minutes, until force-stopped. **FAILED** |
+| `1979b9e` (`1ea3b11` + `772acec`; SHA-256 `95edd041…`) | yes, 42 s into the write (`:ui` 15344; engine 15359 stayed) | the write finished (9.09 MB/s); after remount **matches** (27.35 MB/s); ALL PASSED (tree skipped). The engine was at procState 4, not frozen, at the end; no refused start in the log |
+
+`772acec` is the fix for the second row: an unlock, and a benchmark run from its broadcast to its
+end, hold the mounted-drive service in the foreground (`MountedDriveService.beginWork`).
+
+**Provider contract**, with the drive mounted by `1979b9e`, queried as root with
+`content query`:
+- All 10 roots are `root_<id>`. Each ID is the first 10 hex digits of SHA-256 over
+  `5451:4102:071C48F5FB0EF451@<start block>` (D2L2EXFAT: `beb88bca8a` at 68814848).
+- Root columns: `root_id`, `mime_types` `*/*`, `flags` 19, `icon`, `title`, `summary`
+  `Unlocked Volume`, `document_id`, `available_bytes`. Flags 19 is create, local only, is child.
+- Document columns: `document_id` (`beb88bca8a:/BENCH/edge/size_1048577.bin`), `mime_type`,
+  `_display_name`, `last_modified`, `flags` 70 (write, delete, rename) and `_size` 1048577.
+  Nothing else.
+
+These match `docs/ENGINE_BASELINE.md`.
+
+**Written to the drive:** three 2.2 GB `BENCH_BIG/big.bin` writes on D2L2EXFAT, each replacing the
+last, and the reports. The second run was force-stopped during the remount's unlocks, after a
+clean unmount. **Host check: owed** with Drive 2/2's laptop read-back, which also covers the LUKS2
+4K fix's runs on D2L4EXT4 and D2L4NTFS the same morning (recorded with that fix).
+
 ## 2026-11-28: acceptance, a copy survives the screen's process dying (slice 6), OnePlus 7, Drive 4
 
 The proposal's first acceptance test for 2b step 2: a copy from a mounted drive by another app
@@ -78,8 +141,8 @@ root (`75ae54f70f`). The file is `BENCH/large/seq_2100m.bin` (2,202,009,600 byte
 | `36f6ee8`, slice 6 (SHA-256 `d4401833…`) | the `:ui` process (`kill -9`) | the copy ran on to the end two minutes later (09:42:44 to 09:44:45): 2,202,009,600 bytes, `e0f420b5…`, **matches** the manifest. The engine's process and MountedDriveService stayed |
 | `5f9285f`, the code before (one process; SHA-256 `78967f8a…`) | the app's process, which holds the screen and the engine | the copy failed a second later: `IOException: read failed: ENOTCONN (Transport endpoint is not connected)` |
 
-Not yet: the proposal's second acceptance test (a bigwrite with `:ui` killed mid-run, then the
-laptop read-back and checkers). It writes to Drive 4, which is on the phone and owes its host check.
+The proposal's second acceptance test (a bigwrite with `:ui` killed mid-run) is in the
+2026-11-29 section above.
 
 **Written to the drive:** nothing. The second row dropped a read-only mount abruptly.
 
