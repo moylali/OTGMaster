@@ -40,7 +40,7 @@
     <string name="format_luks_later">This is a LUKS volume (LUKS1 or LUKS2). Enter its password.</string>
     <string name="format_zip_later">This is a ZIP archive. It opens without a password, read-only.</string>
     <string name="open_archive">Open</string>
-    <string name="format_aescrypt">This is an AES Crypt file (version 2). Enter its password; the file is checked whole before it opens.</string>
+    <string name="format_aescrypt">This is an AES Crypt file. Enter its password. The whole file is checked before it opens.</string>
     <string name="format_iso">This is an ISO 9660 disc image. It opens without a password, read-only.</string>
     <string name="idle_lock">Lock after no use for</string>
     <string name="idle_never">Never</string>
