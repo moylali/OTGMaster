@@ -33,6 +33,38 @@ to a row here.
 
 ---
 
+## Commit hashes after the merge of #224
+
+#224 (slices 4f to 5g of the engine split) was rebase-merged, so `main` has new hashes; the
+tree at `3325a53` is the PR head's, `73ffebd`. The OnePlus sections below name builds from
+before that branch was rebased onto `ae3d317`, so their hashes appear in neither column.
+
+| At the PR head | On `main` | Commit |
+|---|---|---|
+| `b92b051a` | `04848942` | refactor(engine): Scan and the probes run in the engine and go through the door |
+| `94301bde` | `355543f6` | refactor(engine): Format, Encrypt and journal repair run in the engine and go through the door |
+| `790c79f6` | `a2405b04` | refactor(engine): the engine's calls to the screen go through the door as events |
+| `f516330f` | `e366f54a` | refactor(engine): the log pane's lines come from the engine through the door |
+| `7c7e9fe1` | `2a9894bc` | fix(e2e): write the emulator's drive through, so pulling it loses nothing |
+| `19bfd07f` | `fa050c21` | refactor(engine): the engine answers the benchmark's mount request (slice 4i) |
+| `f21bb0a6` | `767946b2` | fix(engine): a new screen no longer closes the drive a mount request is unlocking |
+| `c92cbdda` | `ba720145` | docs: record the OnePlus run of the engine's mount request |
+| `37fed013` | `0064ee0b` | refactor(engine): Recover deleted files runs in the engine and goes through the door (slice 5a) |
+| `81a16ccb` | `38c10841` | docs: record the OnePlus check of recovery run by the engine |
+| `237aa2f6` | `4406feae` | refactor(engine): the backup screens go through the door (slice 5b) |
+| `55703998` | `f5bf0730` | docs: record the OnePlus check of the backups through the door (slice 5b) |
+| `68fe8eee` | `73e9d8cb` | refactor(engine): the drive cards read snapshots, and the engine installs its own hooks (5c) |
+| `ed585835` | `073cd882` | refactor(engine): the main screen watches one ScreenState through the door (5c) |
+| `e3730c01` | `7b3b8f75` | refactor(engine): the screens' log lines and the USB checks go through the door (5c) |
+| `73602849` | `8ac81255` | refactor(engine): Auto mount and the read-only settings are the engine's (5d) |
+| `9740e862` | `23a077cd` | fix(engine): the app crashed at start once ScreenState was followed (794336a) |
+| `c653eb34` | `096a42d3` | docs: record the OnePlus check of the screen's direct reads (5c, 5d) |
+| `164bd73a` | `d6078c9c` | refactor(engine): the unlock form's session pre-fill comes through the door (5e) |
+| `445b8bf9` | `f51ac535` | docs: record the OnePlus check of the settings and the session pre-fill through the door (5d, 5e) |
+| `5fc4b4e3` | `960a888c` | refactor(engine): the plug-in notice asks the engine whether a screen took the plug-in (5f) |
+| `1071880e` | `01c8508a` | refactor(engine): Report issue reads the drives and the log through the door (5g) |
+| `73ffebd6` | `3325a535` | docs: #222's hash table |
+
 ## 2026-11-28: acceptance, a copy survives the screen's process dying (slice 6), OnePlus 7, Drive 4
 
 The proposal's first acceptance test for 2b step 2: a copy from a mounted drive by another app
