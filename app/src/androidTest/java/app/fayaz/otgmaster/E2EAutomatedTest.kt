@@ -4080,6 +4080,24 @@ class E2EAutomatedTest {
         assertTrue("Unmount ejected the drive", OtgMasterState.ejectedDevices.isEmpty())
     }
 
+    /**
+     * Whether [selector] is gone within [ms], clearing UiAutomator's accessibility cache before
+     * each look. `device.wait(Until.gone(...))` can poll a cached tree for its whole timeout:
+     * on slice 6 (8e6b058 with logging added), the card dropped "Waiting to unmount" 20 ms after Cancel unmount (logged from
+     * its composition), and the node was gone from the tree the moment the cache was cleared,
+     * yet the wait had reported it present for 5 s.
+     */
+    private fun goneFresh(selector: androidx.test.uiautomator.BySelector, ms: Long = timeout): Boolean {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val end = android.os.SystemClock.uptimeMillis() + ms
+        while (true) {
+            automation.clearCache()
+            if (device.findObject(selector) == null) return true
+            if (android.os.SystemClock.uptimeMillis() >= end) return false
+            android.os.SystemClock.sleep(200)
+        }
+    }
+
     /** The pid of the screens' process (":ui"), or null when it is not running. */
     private fun uiPid(): Int? {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
@@ -4204,7 +4222,7 @@ class E2EAutomatedTest {
                     assertTrue(clickByDesc("unmount_busy_dismiss"))
                     assertNotNull("no Cancel unmount on the card", findInSlider(By.desc("unmount_card_cancel")))
                     assertTrue(clickByDesc("unmount_card_cancel"))
-                    assertTrue("the card still says it is waiting", device.wait(Until.gone(By.desc("unmount_pending")), timeout))
+                    assertTrue("the card still says it is waiting", goneFresh(By.desc("unmount_pending")))
                     assertTrue("still pending", OtgMasterState.pendingUnmounts.value.isEmpty())
                 } finally { file.close() }
                 ejAssertStaysMounted(6000L)
@@ -4521,7 +4539,7 @@ class E2EAutomatedTest {
                     assertTrue(clickByDesc("eject_busy_dismiss"))
                     assertNotNull("no Cancel eject on the card", findInSlider(By.desc("eject_card_cancel")))
                     assertTrue(clickByDesc("eject_card_cancel"))
-                    assertTrue("the card still says it is waiting", device.wait(Until.gone(By.desc("eject_pending")), timeout))
+                    assertTrue("the card still says it is waiting", goneFresh(By.desc("eject_pending")))
                     assertTrue("still pending", OtgMasterState.pendingEjects.value.isEmpty())
                 } finally { file.close() }
                 ejAssertStaysMounted(6000L)
