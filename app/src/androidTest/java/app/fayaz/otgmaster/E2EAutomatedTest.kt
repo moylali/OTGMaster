@@ -4080,6 +4080,13 @@ class E2EAutomatedTest {
         assertTrue("Unmount ejected the drive", OtgMasterState.ejectedDevices.isEmpty())
     }
 
+    /** The pid of the screens' process (":ui"), or null when it is not running. */
+    private fun uiPid(): Int? {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val am = ctx.getSystemService(android.app.ActivityManager::class.java)
+        return am.runningAppProcesses?.firstOrNull { it.processName == ctx.packageName + ":ui" }?.pid
+    }
+
     private fun umNotified(): Boolean = bkTitles().any { it.endsWith(" unmounted") }
 
     private fun runUnmountFlow(flow: String) {
@@ -4153,22 +4160,16 @@ class E2EAutomatedTest {
                     umAssertBusyDialog()
                     assertTrue(clickByDesc("unmount_busy_dismiss"))
                     assertTrue("Dismiss left the dialog up", device.wait(Until.gone(By.desc("unmount_busy_dismiss")), timeout))
-                    // Destroy the activity, as Android does to a stopped one under memory pressure.
-                    val instr = InstrumentationRegistry.getInstrumentation()
-                    var activity: android.app.Activity? = null
-                    instr.runOnMainSync {
-                        activity = androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
-                            .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED).firstOrNull()
-                        activity?.finish()
-                    }
-                    assertNotNull("no activity on screen to destroy", activity)
+                    // The screen goes. Since 2b slice 6 it runs in ":ui", which this
+                    // instrumentation (in the engine's process) cannot see or finish; Android
+                    // killing that process is the strongest form of it and also drops the
+                    // screen's EngineHoldService binding. Same UID, so killProcess may.
+                    val ui = uiPid()
+                    assertNotNull("no :ui process to kill", ui)
+                    android.os.Process.killProcess(ui!!)
                     val end = android.os.SystemClock.uptimeMillis() + 10_000L
-                    var destroyed = false
-                    while (!destroyed && android.os.SystemClock.uptimeMillis() < end) {
-                        android.os.SystemClock.sleep(200)
-                        instr.runOnMainSync { destroyed = activity!!.isDestroyed }
-                    }
-                    assertTrue("the activity was not destroyed", destroyed)
+                    while (uiPid() != null && android.os.SystemClock.uptimeMillis() < end) android.os.SystemClock.sleep(200)
+                    assertNull("the :ui process survived the kill", uiPid())
                     assertTrue("it forgot the Unmount", OtgMasterState.pendingUnmounts.value.isNotEmpty())
                     ejAssertStaysMounted()
                 } finally { file.close() }
@@ -4178,12 +4179,7 @@ class E2EAutomatedTest {
                     umNotified()
                 }
                 assertTrue("no notification after the Unmount: ${bkTitles()}", posted)
-                var resumed = 0
-                InstrumentationRegistry.getInstrumentation().runOnMainSync {
-                    resumed = androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
-                        .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED).size
-                }
-                assertEquals("the screen came back to do the Unmount", 0, resumed)
+                assertNull("the screen came back to do the Unmount", uiPid())
             }
             "unmount_busy_cancel" -> {
                 val drive = ejMount("to unmount")
