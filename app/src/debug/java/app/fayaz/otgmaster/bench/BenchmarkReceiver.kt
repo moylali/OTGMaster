@@ -81,8 +81,13 @@ class BenchmarkReceiver : BroadcastReceiver() {
         // Deliberately NOT goAsync(): that keeps the broadcast open until finish()
         // and the receiver timeout still applies (~10s in the foreground), so a
         // multi-minute run ANRs the app. Return immediately instead and let the
-        // thread outlive the broadcast — the process stays alive because the
-        // activity holding the mount is in the foreground.
+        // thread outlive the broadcast. Since 2b slice 6 the activity runs in ":ui",
+        // so it no longer keeps this process alive: the run holds the mounted-drive
+        // service in the foreground itself, from here, while a start is allowed, to the
+        // end. Its remount unmounts everything, which used to stop the service, and with
+        // ":ui" gone Android refused to start it again and froze the run (2026-11-29).
+        val work = "Benchmark running"
+        app.fayaz.otgmaster.MountedDriveService.beginWork(context, work)
         Thread {
             try {
                 Log.i("OTGBench", "benchmark starting (tests=${if (only.isEmpty()) "all" else only})")
@@ -94,6 +99,10 @@ class BenchmarkReceiver : BroadcastReceiver() {
                 )
             } catch (e: Throwable) {
                 Log.e("OTGBench", "benchmark failed", e)
+            } finally {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    app.fayaz.otgmaster.MountedDriveService.endWork(context, work)
+                }
             }
         }.apply { name = "OTGBench"; isDaemon = false }.start()
     }

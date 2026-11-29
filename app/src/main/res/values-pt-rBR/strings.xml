@@ -42,6 +42,7 @@
     <string name="unmount_pending">Desmontagem pendente até o término da transferência</string>
     <string name="unmount_done">Unidade desmontada após o término da transferência.</string>
     <string name="notification_unmounting">Desmontando %1$s</string>
+    <string name="notification_unlocking">Desbloqueando %1$s</string>
     <string name="notification_unmounted_title">Unidade desmontada: %1$s</string>
     <string name="log_unmount_waiting">A desmontagem de %1$s está aguardando o término de uma transferência.</string>
     <string name="log_unmount_cancelled">A desmontagem de %1$s foi cancelada.</string>
