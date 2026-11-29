@@ -33,6 +33,24 @@ to a row here.
 
 ---
 
+## Commit hashes after the merge of #222
+
+#222 (slices 3d to 4e of the engine split) was rebase-merged, so `main` has new hashes; the
+tree at `ae3d317` is the PR head's, `f264b64`.
+
+| At the PR head | On `main` | Commit |
+|---|---|---|
+| `3ca16d21` | `8afaf59d` | refactor(engine): auto mount's choice and its state move to MountCoordinator |
+| `c564d1d6` | `b51f35d0` | refactor(engine): the USB access setting's gate moves to MountCoordinator |
+| `b7b4707f` | `290253cb` | feat(engine): the engine's door, OtgEngineProvider, and the drive list read through it |
+| `9c7c78f3` | `d7cf26a6` | feat(engine): the unlock form's drives come through the engine's door |
+| `92555e35` | `ce3f7c87` | refactor(engine): Unmount and Eject that wait for a transfer run in the engine, and go through the door |
+| `42dc89d6` | `d655d306` | refactor(engine): unlock and mount run in the engine and go through the door |
+| `1669eff1` | `7d621bd5` | refactor(engine): saved credentials are read, used and cleared by the engine, through the door |
+| `9082e2e4` | `357d0dae` | docs: ENGINE_SPLIT, slices 3d to 4e as built and what is left before :ui |
+| `66ba5cb2` | `c4fa0305` | docs: #216's hash table |
+| `f264b640` | `ae3d3175` | docs: slices 3d to 4e on the OnePlus 7 with Drive 4 |
+
 ## 2026-11-28: settings and the session pre-fill through the door (5d, 5e), OnePlus 7, Drive 4
 
 `arch/otg-2b-4f` at `672bd1f`, **debug** (SHA-256 `a226dc99…`, matched). Same phone and drive.
