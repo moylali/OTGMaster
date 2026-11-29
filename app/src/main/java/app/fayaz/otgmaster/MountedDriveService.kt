@@ -25,9 +25,18 @@ import androidx.core.app.ServiceCompat
  * "freezing … app.fayaz.otgmaster" 34 s after the viewer opened it. Images, read in one go
  * before the freeze, were fine. A running foreground service exempts the process.
  *
- * One notification, naming the first drive and counting the rest. Started from the
- * activity when the first drive mounts; stopped when the last one goes. A phone that
- * refuses the service gets what it had before, never a crash.
+ * One notification, naming the first drive and counting the rest. Started when the first
+ * drive mounts, or when work that needs it begins ([beginWork]); stopped when the last drive
+ * goes and no work is left. A phone that refuses the service gets what it had before, never
+ * a crash.
+ *
+ * Since 2b slice 6 the screens run in ":ui" and this process hosts no activity. While ":ui"
+ * lives it binds EngineHoldService, which gives this process the screen's importance; once it
+ * dies, this service is all that keeps the engine out of the cached state. Android refuses to
+ * start it then (no visible activity), so it has to be running already: an unlock, or the
+ * benchmark's unmount and remount, holds it with [beginWork] from the moment it starts.
+ * OnePlus 7, 2026-11-29: ":ui" killed during a bigwrite, the benchmark's remount found the
+ * service stopped by the unmount, its restart was refused, and the engine was frozen mid-unlock.
  */
 class MountedDriveService : Service() {
 
@@ -57,7 +66,7 @@ class MountedDriveService : Service() {
         // Everything ended while Android was starting us. Only now may it stop: stopping a
         // service before it has called startForeground crashes the process.
         synchronized(lock) {
-            if (titles.isEmpty() && operation == null && teardowns.isEmpty()) {
+            if (titles.isEmpty() && operation == null && teardowns.isEmpty() && works.isEmpty()) {
                 running = false
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -114,6 +123,8 @@ class MountedDriveService : Service() {
         @Volatile private var operation: Operation? = null
         /** Partitions whose unmount teardown (flush and close) is running, by name. */
         private val teardowns = java.util.concurrent.CopyOnWriteArrayList<String>()
+        /** Work in progress ([beginWork]), by its notification title. A name may appear twice. */
+        private val works = java.util.concurrent.CopyOnWriteArrayList<String>()
 
         /**
          * An unmount's teardown has started: the service stays in the foreground until
@@ -123,6 +134,17 @@ class MountedDriveService : Service() {
         fun beginTeardown(context: Context, name: String) { teardowns += name; refresh(context.applicationContext) }
 
         fun endTeardown(context: Context, name: String) { teardowns.remove(name); refresh(context.applicationContext) }
+
+        /**
+         * Work the engine runs with nothing necessarily mounted, by name: an unlock, or a
+         * benchmark run whose remount unmounts everything first. Until [endWork], the service
+         * stays in the foreground, so the screen's process dying (and with it EngineHoldService)
+         * leaves the engine running rather than cached and frozen. Begin it while a start is
+         * still allowed: when the screen asks, or in the broadcast that asks.
+         */
+        fun beginWork(context: Context, name: String) { works += name; refresh(context.applicationContext) }
+
+        fun endWork(context: Context, name: String) { works.remove(name); refresh(context.applicationContext) }
         @Volatile private var lastProgressPost = 0L
 
         fun update(context: Context, titles: List<String>) {
@@ -223,7 +245,7 @@ class MountedDriveService : Service() {
         }
 
         private fun refresh(app: Context) { synchronized(lock) {
-            if (titles.isEmpty() && operation == null && teardowns.isEmpty()) {
+            if (titles.isEmpty() && operation == null && teardowns.isEmpty() && works.isEmpty()) {
                 if (plainPosted) {
                     plainPosted = false
                     app.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
@@ -296,6 +318,11 @@ class MountedDriveService : Service() {
             }
             if (titles.isEmpty()) teardowns.firstOrNull()?.let { name ->
                 return b.setContentTitle(context.getString(R.string.notification_unmounting, name))
+                    .setContentText(context.getString(R.string.notification_operation_keep_attached))
+                    .build()
+            }
+            if (titles.isEmpty()) works.firstOrNull()?.let { title ->
+                return b.setContentTitle(title)
                     .setContentText(context.getString(R.string.notification_operation_keep_attached))
                     .build()
             }

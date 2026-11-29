@@ -1675,6 +1675,7 @@ object MountCoordinator {
         // Set inside the try, so the finally removes it whichever way this ends: a cancellation
         // as the check returns used to leave it set, which only the next screen's reset cleared.
         var claimed = false
+        val workTitle = appContext.getString(R.string.notification_unlocking, candidate.label)
         try {
             withContext(Dispatchers.Main) {
                 if (partition in unlockingPartitions.value) {
@@ -1682,6 +1683,9 @@ object MountCoordinator {
                 } else {
                     unlockingPartitions.value = unlockingPartitions.value + partition
                     claimed = true
+                    // In the foreground for the whole unlock: if the screen's process dies
+                    // during a key derivation, the engine must not be left cached and frozen.
+                    app.fayaz.otgmaster.MountedDriveService.beginWork(appContext, workTitle)
                 }
             }
             if (!claimed) return ScreenUnlockResult.NotMounted
@@ -1721,6 +1725,7 @@ object MountCoordinator {
         } finally {
             if (claimed) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
                 unlockingPartitions.value = unlockingPartitions.value - partition
+                app.fayaz.otgmaster.MountedDriveService.endWork(appContext, workTitle)
             }
         }
     }
