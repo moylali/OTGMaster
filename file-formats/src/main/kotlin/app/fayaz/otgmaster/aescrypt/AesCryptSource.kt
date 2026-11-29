@@ -14,19 +14,28 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * An AES Crypt file (format version 2) as a read-only DocumentSource holding one file
- * (architecture proposal, Milestone 6, F10). The layout is AES Crypt's: "AES", version 2, a
- * reserved byte, extensions, IV1, the session IV and key encrypted under a key stretched from
- * the password (SHA-256, 8192 rounds over IV1 and the UTF-16LE password), its HMAC-SHA256, the
- * AES-256-CBC ciphertext, the plaintext length modulo 16, and the ciphertext's HMAC-SHA256.
+ * An AES Crypt file (format version 2 or 3) as a read-only DocumentSource holding one file
+ * (architecture proposal, Milestone 6, F10). Both versions start "AES", the version, a reserved
+ * byte and extensions, and end in the AES-256-CBC ciphertext and its HMAC-SHA256 under the
+ * session key. In between:
+ *
+ * - **Version 2:** IV1, the session IV and key encrypted under a key stretched from the password
+ *   (SHA-256, 8192 rounds over IV1 and the UTF-16LE password), their HMAC-SHA256 under that key,
+ *   then after the ciphertext the plaintext length modulo 16.
+ * - **Version 3** (AES Crypt 4): the rounds as 4 bytes big-endian, IV1, the session IV and key
+ *   encrypted under PBKDF2-HMAC-SHA512 of the UTF-8 password with IV1 as salt, and
+ *   HMAC-SHA256 under that key of the 48 encrypted bytes followed by 0x03. The ciphertext is
+ *   PKCS#7 padded, and nothing follows its HMAC. The details the published layout leaves open
+ *   (salt, password encoding, what each HMAC covers and under which key) were settled against
+ *   aescrypt.com's hello_world.txt, which `AesCryptSourceTest` reads.
  *
  * Verified before it is served: [open] checks the header's HMAC (a wrong password fails there,
  * with no decryption tried) and then the HMAC of the whole ciphertext, so a damaged or altered
  * file never serves a byte. Reads are random: CBC decrypts any block from the ciphertext block
  * before it. Version 2 does not authenticate the length byte, so the last block's length (up
  * to 15 bytes) is the one unauthenticated thing; that is the format's, as pyAesCrypt notes.
+ * Version 3's padding is inside the authenticated ciphertext.
  * The file is assumed not to change while open; Container Master opens it read-only.
- * Version 3 is refused for now.
  */
 class AesCryptSource private constructor(
     private val channel: FileChannel,
@@ -99,6 +108,9 @@ class AesCryptSource private constructor(
             return b.array()
         }
 
+        /** The most PBKDF2 rounds a version 3 file may ask for. AES Crypt 4 writes 300,000. */
+        const val MAX_ITERATIONS = 10_000_000
+
         /**
          * Opens [channel] with [password], verifying the header and the whole ciphertext. [name] is
          * the container's file name; the file inside is named after it without its ".aes".
@@ -108,11 +120,10 @@ class AesCryptSource private constructor(
             val head = readFully(channel, 0, 5)
             if (!(head[0] == 'A'.code.toByte() && head[1] == 'E'.code.toByte() && head[2] == 'S'.code.toByte()))
                 throw AesCryptFormatException("not an AES Crypt file")
-            when (head[3].toInt()) {
-                2 -> {}
-                3 -> throw AesCryptFormatException("AES Crypt version 3 files are not supported yet; version 2 is")
-                else -> throw AesCryptFormatException("AES Crypt version ${head[3]} is not supported")
-            }
+            val version = head[3].toInt()
+            if (version != 2 && version != 3) throw AesCryptFormatException("AES Crypt version $version is not supported; versions 2 and 3 are")
+            // Version 3's smallest file: an empty plaintext is still one padded block.
+            if (version == 3 && length < 5 + 2 + 4 + 16 + 48 + 32 + 16 + 32) throw AesCryptFormatException("too short to be an AES Crypt file")
             var p = 5L
             var extensions = 0
             while (true) {
@@ -123,28 +134,36 @@ class AesCryptSource private constructor(
                 p += len
                 if (p > length) throw AesCryptFormatException("the header runs past the end")
             }
+            val iterations = if (version == 3) {
+                val b = readFully(channel, p, 4); p += 4
+                val n = ByteBuffer.wrap(b).int.toLong() and 0xFFFFFFFFL
+                if (n < 1 || n > MAX_ITERATIONS)
+                    throw AesCryptFormatException("the file asks for $n key derivation rounds; at most $MAX_ITERATIONS are allowed")
+                n.toInt()
+            } else 0
             val iv1 = readFully(channel, p, 16); p += 16
             val encrypted = readFully(channel, p, 48); p += 48
             val hmac1 = readFully(channel, p, 32); p += 32
 
-            val pw = String(password).toByteArray(Charsets.UTF_16LE)
-            var digest = iv1 + ByteArray(16)
-            val sha = MessageDigest.getInstance("SHA-256")
-            repeat(8192) { sha.update(digest); sha.update(pw); digest = sha.digest() }
-            pw.fill(0)
+            val digest = if (version == 3) pbkdf2Sha512(password, iv1, iterations) else stretchV2(password, iv1)
             try {
                 val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(digest, "HmacSHA256")) }
-                if (!MessageDigest.isEqual(mac.doFinal(encrypted), hmac1)) throw WrongPasswordException()
+                mac.update(encrypted)
+                if (version == 3) mac.update(3.toByte())
+                if (!MessageDigest.isEqual(mac.doFinal(), hmac1)) throw WrongPasswordException()
                 val ivKey = Cipher.getInstance("AES/CBC/NoPadding").run {
                     init(Cipher.DECRYPT_MODE, SecretKeySpec(digest, "AES"), IvParameterSpec(iv1)); doFinal(encrypted)
                 }
                 val iv0 = ivKey.copyOfRange(0, 16); val key = ivKey.copyOfRange(16, 48); ivKey.fill(0)
 
                 val cipherStart = p
-                val cipherLength = length - 33 - cipherStart
+                // Version 2 ends in the length byte and the HMAC, version 3 in the HMAC alone.
+                val trailer = if (version == 3) 32 else 33
+                val cipherLength = length - trailer - cipherStart
                 if (cipherLength < 0 || cipherLength % 16 != 0L) throw AesCryptFormatException("the ciphertext is not a whole number of blocks")
-                val tail = readFully(channel, length - 33, 33)
-                val fs16 = tail[0].toInt() and 0xFF
+                if (version == 3 && cipherLength == 0L) throw AesCryptFormatException("the ciphertext is missing its padding")
+                val tail = readFully(channel, length - trailer, trailer)
+                val fs16 = if (version == 3) 0 else tail[0].toInt() and 0xFF
                 if (fs16 > 15) throw AesCryptFormatException("a damaged length byte")
                 // The whole ciphertext's HMAC, before anything is served.
                 val mac0 = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key, "HmacSHA256")) }
@@ -155,14 +174,73 @@ class AesCryptSource private constructor(
                     val n = channel.read(buf, q); if (n < 0) throw EOFException("the file ended at byte $q")
                     mac0.update(buf.array(), 0, n); q += n
                 }
-                if (!MessageDigest.isEqual(mac0.doFinal(), tail.copyOfRange(1, 33)))
+                if (!MessageDigest.isEqual(mac0.doFinal(), tail.copyOfRange(trailer - 32, trailer)))
                     throw AesCryptFormatException("the file is damaged or was altered: its HMAC does not match")
-                val removed = if (cipherLength == 0L) 0 else (16 - fs16) % 16
+                val removed = if (version == 3) pkcs7Padding(channel, cipherStart, cipherLength, iv0, key)
+                    else if (cipherLength == 0L) 0 else (16 - fs16) % 16
                 val plain = cipherLength - removed
                 val inner = name.removeSuffix(".aes").removeSuffix(".AES").ifEmpty { "file" }
                 return AesCryptSource(channel, cipherStart, cipherLength, plain, iv0, key, inner)
             } finally {
                 digest.fill(0)
+            }
+        }
+
+        /** Version 2's key: SHA-256 8192 times over IV1 (zero-padded to 32) and the UTF-16LE password. */
+        private fun stretchV2(password: CharArray, iv1: ByteArray): ByteArray {
+            val pw = String(password).toByteArray(Charsets.UTF_16LE)
+            var digest = iv1 + ByteArray(16)
+            val sha = MessageDigest.getInstance("SHA-256")
+            repeat(8192) { sha.update(digest); sha.update(pw); digest = sha.digest() }
+            pw.fill(0)
+            return digest
+        }
+
+        /**
+         * Version 3's key: PBKDF2-HMAC-SHA512 of the UTF-8 password, salted with IV1, 32 bytes.
+         * Written out rather than through SecretKeyFactory, whose char-to-byte rule is the
+         * provider's: the bytes hashed here are always the UTF-8 ones AES Crypt hashes. 32 bytes
+         * is under one SHA-512 block of output, so it is the first block, truncated.
+         */
+        internal fun pbkdf2Sha512(password: CharArray, salt: ByteArray, iterations: Int): ByteArray {
+            val encoded = Charsets.UTF_8.newEncoder().encode(java.nio.CharBuffer.wrap(password))
+            val pw = ByteArray(encoded.remaining()).also { encoded.get(it) }
+            if (encoded.hasArray()) encoded.array().fill(0)
+            // An empty password cannot key the HMAC (SecretKeySpec refuses it); AES Crypt asks for one.
+            if (pw.isEmpty()) throw WrongPasswordException()
+            try {
+                val mac = Mac.getInstance("HmacSHA512").apply { init(SecretKeySpec(pw, "HmacSHA512")) }
+                val u = ByteArray(64); val t = ByteArray(64)
+                mac.update(salt); mac.update(byteArrayOf(0, 0, 0, 1)); mac.doFinal(u, 0)
+                System.arraycopy(u, 0, t, 0, 64)
+                for (i in 1 until iterations) {
+                    mac.update(u); mac.doFinal(u, 0)
+                    for (j in 0 until 64) t[j] = (t[j].toInt() xor u[j].toInt()).toByte()
+                }
+                u.fill(0)
+                return t.copyOf(32).also { t.fill(0) }
+            } finally {
+                pw.fill(0)
+            }
+        }
+
+        /**
+         * Version 3's padding length, from the last ciphertext block. It is checked only after the
+         * ciphertext's HMAC, so a bad value means a writer's fault, not an attacker's probe.
+         */
+        private fun pkcs7Padding(channel: FileChannel, cipherStart: Long, cipherLength: Long, iv0: ByteArray, key: ByteArray): Int {
+            val lastStart = cipherStart + cipherLength - 16
+            val iv = if (cipherLength == 16L) iv0 else readFully(channel, lastStart - 16, 16)
+            val block = Cipher.getInstance("AES/CBC/NoPadding").run {
+                init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv)); doFinal(readFully(channel, lastStart, 16))
+            }
+            try {
+                val n = block[15].toInt() and 0xFF
+                if (n < 1 || n > 16 || (16 - n until 16).any { (block[it].toInt() and 0xFF) != n })
+                    throw AesCryptFormatException("the file's padding is damaged")
+                return n
+            } finally {
+                block.fill(0)
             }
         }
     }

@@ -24,6 +24,7 @@ REPORT="e2e_container_report_${COMMIT}_${TS}.md"
 FLOWER=$(sha256sum testdata/flower.jpg | cut -d' ' -f1)
 SPACES=$(printf 'Hello World\n' | sha256sum | cut -d' ' -f1)
 EMPTY=$(printf '' | sha256sum | cut -d' ' -f1)
+HELLO=$(printf 'Hello, World!\n' | sha256sum | cut -d' ' -f1)  # inside aescrypt.com's hello_world.txt
 
 for t in ext4 ntfs; do
   [ -f testdata/$t/test.img ] || { bash scripts/generate_noroot_testdata.sh || { echo "fixture generation failed"; exit 1; }; }
@@ -93,7 +94,7 @@ if [ ! -f testdata-container/restic/config ]; then
     || { echo "restic fixture failed"; rm -rf testdata-container/restic; exit 1; }
   rm -rf "$RESTIC_SRC"
 fi
-# An AES Crypt (version 2) file, made by pyAesCrypt through uv, holding flower.jpg.
+# An AES Crypt version 2 file, made by pyAesCrypt through uv, holding flower.jpg.
 if [ ! -f testdata-container/aes/flower.jpg.aes ]; then
   mkdir -p testdata-container/aes
   uv run --quiet --with pyAesCrypt python -c 'import pyAesCrypt,sys; pyAesCrypt.encryptFile(sys.argv[1], sys.argv[2], "password123")' \
@@ -127,8 +128,34 @@ done
 # The restic repository is a folder: pushed whole when it is not there.
 adb -s "$S" shell test -f /sdcard/Download/cm-restic/config || adb -s "$S" push testdata-container/restic /sdcard/Download/cm-restic >/dev/null
 adb -s "$S" shell test -f /sdcard/Download/cm-sparse.sparsebundle/Info.plist || adb -s "$S" push testdata-container/sparse/cm-sparse.sparsebundle /sdcard/Download/cm-sparse.sparsebundle >/dev/null
+# Version 3 (AES Crypt 4). hello.txt.aes is aescrypt.com's own hello_world.txt, written by
+# aescrypt_cli 4.0.0.0 ("Hello, World!\n" under "apples"): a writer this project did not make.
+# flower-v3.jpg.aes is flower.jpg in the same layout, by the Python below, for a file of many blocks.
+if [ ! -f testdata-container/aes/hello.txt.aes ]; then
+  python3 -c 'import sys; open(sys.argv[1],"wb").write(bytes.fromhex(sys.argv[2]))' testdata-container/aes/hello.txt.aes \
+    4145530300001f435245415445445f42590061657363727970745f636c6920342e302e302e300000000493e0947021f8eeb32ea44ea823720a912a18d5ec63f1417b7737b00c450ce3a6ce1077897895ed48b4567a360462fb242d5c8abc448d47852eeb9dc3b7911f4bf002e9ee26bfea2ffc4712d3619885505345f5357363d90b6a2fac2b37d1db8f34f606a2de1e8c662a94c03b15fdf94ace23835b909e3fef96a7071411fd72517862cb008cb590a405654ba8d3a718d3a8fa \
+    || { echo "AES Crypt v3 fixture failed"; exit 1; }
+fi
+if [ ! -f testdata-container/aes/flower-v3.jpg.aes ]; then
+  python3 - testdata/flower.jpg testdata-container/aes/flower-v3.jpg.aes password123 <<'PY' || { echo "AES Crypt v3 fixture failed"; exit 1; }
+import hashlib, hmac, os, struct, sys
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+src, dst, pw = sys.argv[1], sys.argv[2], sys.argv[3].encode()
+cbc = lambda k, iv, d: (lambda e: e.update(d) + e.finalize())(Cipher(algorithms.AES(k), modes.CBC(iv)).encryptor())
+data = open(src, "rb").read(); n = 16 - len(data) % 16; data += bytes([n]) * n
+rounds = 300000; iv1, iv0, key = os.urandom(16), os.urandom(16), os.urandom(32)
+kek = hashlib.pbkdf2_hmac("sha512", pw, iv1, rounds, 32)
+enc = cbc(kek, iv1, iv0 + key); ct = cbc(key, iv0, data)
+open(dst, "wb").write(b"AES\x03\x00\x00\x00" + struct.pack(">I", rounds) + iv1 + enc +
+    hmac.new(kek, enc + b"\x03", "sha256").digest() + ct + hmac.new(key, ct, "sha256").digest())
+PY
+fi
 want=$(sha256sum testdata-container/aes/flower.jpg.aes | cut -d' ' -f1)
 [ "$want" = "$(adb -s "$S" shell sha256sum /sdcard/Download/flower.jpg.aes 2>/dev/null | cut -d' ' -f1)" ] || adb -s "$S" push testdata-container/aes/flower.jpg.aes /sdcard/Download/flower.jpg.aes >/dev/null
+for f in hello.txt.aes flower-v3.jpg.aes; do
+  want=$(sha256sum testdata-container/aes/$f | cut -d' ' -f1)
+  [ "$want" = "$(adb -s "$S" shell sha256sum /sdcard/Download/$f 2>/dev/null | cut -d' ' -f1)" ] || adb -s "$S" push testdata-container/aes/$f /sdcard/Download/$f >/dev/null
+done
 adb -s "$S" shell input keyevent KEYCODE_WAKEUP
 DEVICE="$(adb -s "$S" shell getprop ro.product.model | tr -d '\r') / Android $(adb -s "$S" shell getprop ro.build.version.release | tr -d '\r')"
 
@@ -309,6 +336,21 @@ case_aescrypt() {
   local id=${out#opened }
   TREE=$(grant "$id"); [ -n "$TREE" ] || { fail "no grant"; return 1; }
   local r; r=$(read_sha "$TREE" flower.jpg); [ "$r" = "\"sha256\": \"$FLOWER\"" ] || { fail "flower.jpg: $r"; return 1; }
+}
+
+# Version 3: aescrypt.com's own file, then a many-block one. Only the right password opens each.
+case_aescrypt_v3() {
+  cm_front; pick hello.txt.aes || { fail "could not pick hello.txt.aes"; return 1; }
+  dump | grep -q 'AES Crypt file' || { fail "hello.txt.aes not recognised as AES Crypt"; return 1; }
+  local out; out=$(unlock pears); [[ "$out" == message:* ]] || { fail "a wrong password: '$out'"; return 1; }
+  out=$(unlock apples); [[ "$out" == opened\ * ]] || { fail "unlock hello.txt.aes: '$out'"; return 1; }
+  TREE=$(grant "${out#opened }"); [ -n "$TREE" ] || { fail "no grant on hello.txt.aes"; return 1; }
+  local r; r=$(read_sha "$TREE" hello.txt); [ "$r" = "\"sha256\": \"$HELLO\"" ] || { fail "hello.txt: $r"; return 1; }
+  cm_front; pick flower-v3.jpg.aes || { fail "could not pick flower-v3.jpg.aes"; return 1; }
+  out=$(unlock not-the-password); [[ "$out" == message:* ]] || { fail "a wrong password on flower-v3: '$out'"; return 1; }
+  out=$(unlock password123); [[ "$out" == opened\ * ]] || { fail "unlock flower-v3.jpg.aes: '$out'"; return 1; }
+  TREE=$(grant "${out#opened }"); [ -n "$TREE" ] || { fail "no grant on flower-v3.jpg.aes"; return 1; }
+  r=$(read_sha "$TREE" flower-v3.jpg); [ "$r" = "\"sha256\": \"$FLOWER\"" ] || { fail "flower-v3.jpg: $r"; return 1; }
 }
 
 case_ui_killed() {
@@ -522,6 +564,7 @@ run_case held_fd_lock "A client holds a descriptor across Lock and a fresh unloc
 run_case zip_read "A ZIP made by Info-ZIP opens with no password; flower.jpg, a name with spaces, an empty file six folders down and a 20 MiB streamed entry read by SHA-256 through saf-probe's grant." case_zip_read
 run_case iso_read "An ISO 9660 image with Joliet names opens with no password; flower.jpg, a name with spaces and an empty file six folders down read by SHA-256 through saf-probe's grant." case_iso_read
 run_case aescrypt "An AES Crypt file made by pyAesCrypt: a wrong password refused, the right one opens it, and the one file inside, flower.jpg, reads by SHA-256 through saf-probe's grant." case_aescrypt
+run_case aescrypt_v3 "AES Crypt version 3: aescrypt.com's own file (aescrypt_cli 4.0.0.0) refuses a wrong password and opens with apples, and hello.txt inside reads by SHA-256; flower.jpg in the same layout, 300,000 PBKDF2 rounds, reads by SHA-256 through saf-probe's grant." case_aescrypt_v3
 run_case ui_killed "Milestone 2b: the screen's process (:ui) is killed while another app holds a descriptor on an open ZIP; the engine process lives on, the held read and a fresh read return the right bytes, and the relaunched screen lists the container." case_ui_killed
 run_case zip_and_veracrypt "A ZIP and a VeraCrypt container open together; the same flower.jpg reads from both through the same provider code, while a descriptor held on the ZIP's streamed entry seeks to 1 MiB." case_zip_and_veracrypt
 run_case screen_settings "The main screen has only the file button under the title; the panel is called Mounted containers; Settings has Remember passwords, Forget saved passwords, Report issue, Support (Ko-fi and the support page), the idle lock and the app version with this build's commit." case_screen_settings
