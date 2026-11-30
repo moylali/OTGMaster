@@ -20,8 +20,9 @@
     <string name="eject">Ejetar</string>
     <string name="eject_confirm_title">Ejetar esta unidade?</string>
     <plurals name="eject_confirm_others">
-        <item quantity="one">Isso também desmontará a outra partição desta unidade.</item>
+        <item quantity="one">Isso também desmontará %1$d outra partição desta unidade.</item>
         <item quantity="other">Isso também desmontará as outras %1$d partições desta unidade.</item>
+        <item quantity="many">Isso também desmontará as outras %1$d partições desta unidade.</item>
     </plurals>
     <string name="eject_confirm_cancel">Cancelar</string>
     <string name="eject_busy_title">Transferência de dados em andamento</string>
@@ -340,6 +341,7 @@
     <plurals name="notification_drives_mounted">
         <item quantity="one">%1$s e mais %2$d unidade montada</item>
         <item quantity="other">%1$s e mais %2$d unidades montadas</item>
+        <item quantity="many">%1$s e mais %2$d unidades montadas</item>
     </plurals>
     <string name="notification_channel_operations">Resultados de formatação e criptografia</string>
     <string name="notification_operation_done">%1$s: operação concluída</string>
