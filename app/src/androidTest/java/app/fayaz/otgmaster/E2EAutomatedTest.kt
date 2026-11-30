@@ -5454,6 +5454,12 @@ class E2EAutomatedTest {
                 .firstOrNull { o -> runCatching { o.visibleBounds.let { it.width() > 0 && it.height() > 0 } }.getOrDefault(false) }
                 ?.let { return it }
             android.os.SystemClock.sleep(200)
+            // Ask the app again rather than the cache. After a scroll, the cached tree held the
+            // form only down to the keyfiles button while the screen showed Unlock & mount,
+            // and every look for 5 s found the same stale tree: credentials_device_lock and
+            // hidden_no_auto_mount failed both attempts that way in 2ab2e18's E2E (no unlock
+            // was ever attempted), as unmount_card_cancel had before 53885ab.
+            InstrumentationRegistry.getInstrumentation().uiAutomation.clearCache()
         } while (android.os.SystemClock.uptimeMillis() < end)
         return null
     }
