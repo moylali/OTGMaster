@@ -33,6 +33,26 @@ to a row here.
 
 ---
 
+## Commit hashes after the merge of #227
+
+#227 (slice 6: the screens run in ":ui") was rebase-merged; the tree at `11f6ce1` is the PR
+head's.
+
+| In the PR | On `main` | |
+|---|---|---|
+| `5d70d15` | `9e85806` | feat(arch): the screens run in ":ui", apart from the engine (2b step 2, slice 6) |
+| `3d5828c` | `6bcde8b` | docs: record the OnePlus check of the screens in ":ui" (slice 6) |
+| `cfcf183` | `7d78168` | docs: record the acceptance test, a copy survives the screen's process dying (slice 6) |
+| `07121bf` | `aadc331` | docs: #224's hash table |
+| `ceed1c0` | `b8d8070` | fix(e2e): unmount_after_destroy kills the screens' process (slice 6) |
+| `33e28b8` | `a7103aa` | fix(e2e): the Cancel unmount and Cancel eject cases look past a stale accessibility cache |
+| `9b33e25` | `5699cfc` | fix(arch): an unlock or a benchmark run keeps the engine in the foreground without the screen |
+| `97ffdff` | `1ce09b9` | docs: record the write acceptance with ":ui" killed, the provider contract, D4's host check |
+| `6e49ab8` | `11f6ce1` | test(e2e): openSlider waits for the drive icon or the slider, whichever shows |
+
+Before the branch was rebased onto `e3fcf2e`, it was `bcc7de2`…`84e6bf5`, and the earlier rows
+here name those hashes (`53885ab`, `772acec`, `0cc6bd5`). They map in order to the rows above.
+
 ## 2026-11-28: LUKS2 with 4096-byte sectors, the XTS tweak, Drives 4 and 2/2, OnePlus 7
 
 `fix/luks2-4k-iv` at `fc67086` changes the aes-xts-plain64 tweak for LUKS2 volumes with
@@ -175,8 +195,9 @@ These match `docs/ENGINE_BASELINE.md`.
 
 **Written to the drive:** three 2.2 GB `BENCH_BIG/big.bin` writes on D2L2EXFAT, each replacing the
 last, and the reports. The second run was force-stopped during the remount's unlocks, after a
-clean unmount. **Host check: owed** with Drive 2/2's laptop read-back, which also covers the LUKS2
-4K fix's runs on D2L4EXT4 and D2L4NTFS the same morning (recorded with that fix).
+clean unmount. **Host check:** Drive 2/2's laptop read-back the same evening was **ALL CLEAN**;
+D2L2EXFAT CLEAN with 20942/20942 files and `big.bin` in place. The full table is with the LUKS2
+4K fix, whose runs the same read-back covers.
 
 ## 2026-11-28: acceptance, a copy survives the screen's process dying (slice 6), OnePlus 7, Drive 4
 
