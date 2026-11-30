@@ -33,6 +33,56 @@ to a row here.
 
 ---
 
+## 2026-11-28: LUKS2 with 4096-byte sectors, the XTS tweak, Drives 4 and 2/2, OnePlus 7
+
+`fix/luks2-4k-iv` at `fc67086` changes the aes-xts-plain64 tweak for LUKS2 volumes with
+sectors over 512 bytes. dm-crypt counts it in 512-byte units at every sector size (4K sectors
+take tweaks 0, 8, 16, …), and the app counted whole sectors (0, 1, 2, …), as did
+`scripts/luks_payload.py`, which built the test images and the drives' LUKS2-4K partitions.
+The two agreed with each other and with nothing else, so every test passed. The kernel found
+it: `verify_volume.sh` on D4's partitions 5 and 6 opened them with cryptsetup and found no
+filesystem. The partitions were converted in place with `luks_payload.py retweak`
+(`docs/TEST_DATA.md`).
+
+**Laptop, kernel:**
+
+| Drive | Partitions | Before the conversion | After |
+|---|---|---|---|
+| D4 (`…EF450`) | D4L4EXT2, D4L4EXT3 | no filesystem found through dm-crypt | CLEAN (`verify_volume.sh`: 21985 and 21915 files) |
+| D4 full read-back, fixed verifier | all 10 | — | **ALL CLEAN**; D4L4EXT2 21916/21916, D4L4EXT3 21846/21846 files |
+| D2/2 (`…EF451`, the copy of D2) | D2L4EXT4, D2L4NTFS | e2fsck: "journal superblock is corrupt"; NTFS: nothing recognisable | CLEAN on the images (20888 and 20927 files), written back, then CLEAN on `/dev/sdd8` and `/dev/sdd9` |
+| D2/2 | the other 8 | CLEAN | untouched |
+
+D2 itself (`…F8A2D62`) is broken: the kernel saw its 10 partitions, then no partition table.
+D2/2 replaces it. D3's LUKS2-4K partitions (D3L4FAT32, D3L4EXFAT) are still to convert.
+
+**OnePlus 7 (GM1901, Android 16), benchmark build, D4, read sections and fixtures** (ext2 and
+ext3 are read-only in the app, so the write sections SKIPPED):
+
+| Build | Partition | Result |
+|---|---|---|
+| `d626181` (installed 11-25, the old code) | D4L4EXT2 | mounted; block reads ran; the first directory read failed, "read of 1 blocks at 6624772096 exceeds device (11436032 blocks)": the test fails on the old code |
+| `fc67086`, SHA-256 `a1d6f8de…36edc4` matched on the phone | D4L4EXT2 | fixtures **ALL 21916 MATCHED**; seq read 35.07 / 34.84 / 34.85 MB/s |
+| `fc67086` | D4L4EXT3 | fixtures **ALL 21846 MATCHED** |
+
+**Written to the drive:** nothing (read-only filesystems; ejected at 17:49). Host check:
+D4's next read-back, on 11-29, was **ALL CLEAN** on all 10 partitions.
+
+**2026-11-29, OnePlus 7, benchmark build `fc67086`** (SHA-256 `a1d6f8de…`), Drive 2/2's converted
+partitions, write sections and fixtures:
+
+| Partition | Write sections | bigwrite (2.2 GB) | Fixtures |
+|---|---|---|---|
+| D2L4EXT4 (LUKS2 4K, ext4) | write verify, unaligned A and B, correctness: ALL PASSED | 6.22 MB/s; after remount matches (32.38 MB/s); tree SKIPPED, 451 MB free | **ALL 20888 MATCHED** |
+| D2L4NTFS (LUKS2 4K, NTFS) | write verify, unaligned A and B, correctness: ALL PASSED | 3.15 MB/s; after remount matches (30.20 MB/s); tree SKIPPED, 592 MB free | **ALL 20927 MATCHED** |
+
+Seq read on D2L4NTFS: 30.10 / 33.47 / 35.58 MB/s (32 / 128 / 512 KiB buffers).
+
+**Host check** (laptop read-back of all 10 partitions of D2/2, `verify_matrix_drive.py` from this
+branch): **Drive 2: ALL CLEAN**. D2L4EXT4 is clean with 20888/20888 files and D2L4NTFS with
+20927/20927, and each holds the 2,200,000,000-byte `big.bin`. The read-back also covers slice
+6's three D2L2EXFAT bigwrites the same day (CLEAN, 20942/20942).
+
 ## Commit hashes after the merge of #234
 
 #234 (AES Crypt version 3 in Container Master) was rebase-merged; the tree at `e3fcf2e` is the
