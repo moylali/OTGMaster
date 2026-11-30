@@ -1,46 +1,34 @@
 package app.fayaz.otgmaster.apfs
 
+import app.fayaz.otgmaster.block.ByteDriverRawView
 import app.fayaz.otgmaster.block.RawBlockDevice
+import app.fayaz.otgmaster.block.ReadOnlyRawBlockDevice
 import me.jahnen.libaums.core.driver.BlockDeviceDriver
 import me.jahnen.libaums.core.fs.FileSystem
 import me.jahnen.libaums.core.fs.FileSystemCreator
 import me.jahnen.libaums.core.partition.PartitionTableEntry
-import java.nio.ByteBuffer
 
 /**
- * Registers the libfsapfs driver with libaums' FileSystemFactory, for plain APFS.
+ * The libfsapfs driver's entry for libaums' FileSystemFactory, for plain APFS, and [mount] for
+ * the direct route.
  *
- * An encrypted volume needs its password, which the factory has no way to pass, so
- * the unlock form mounts those through [mount] directly. Through the factory an
- * encrypted volume fails with [ApfsFileSystem.WrongPasswordException], which says so.
+ * An encrypted volume needs its password, which the factory has no way to pass, so the unlock
+ * form mounts those through [mount] directly. Through the factory an encrypted volume fails
+ * with [ApfsFileSystem.WrongPasswordException], which says so. APFS is always read-only: the
+ * device it is handed refuses every write.
  */
 class ApfsFileSystemCreator : FileSystemCreator {
 
+    /** The libaums factory route: a plain volume over the byte device's blocks. */
     override fun read(entry: PartitionTableEntry, blockDevice: BlockDeviceDriver): FileSystem? {
-        val block0 = ByteBuffer.allocate(blockDevice.blockSize.coerceAtLeast(512))
-        blockDevice.read(0, block0)
-        if (!ApfsFileSystem.hasSignature(block0.array())) return null
-        return mount(blockDevice, password = null)
+        val view = ByteDriverRawView(blockDevice)
+        if (!ApfsFileSystem.hasSignature(view.readBlocks(0, 1))) return null
+        return mount(view, password = null)
     }
 
     companion object {
-        fun mount(blockDevice: BlockDeviceDriver, password: String?, volumeIndex: Int = 0): ApfsFileSystem =
-            ApfsFileSystem.mount(rawOf(blockDevice), password, volumeIndex)
-
-        private fun rawOf(blockDevice: BlockDeviceDriver) = object : RawBlockDevice {
-            override val blockSize: Int = blockDevice.blockSize
-            override val blockCount: Long = blockDevice.blocks
-
-            override fun readBlocks(startBlock: Long, blockCount: Int): ByteArray {
-                val bytes = ByteArray(blockCount * blockSize)
-                blockDevice.read(startBlock * blockSize, ByteBuffer.wrap(bytes))
-                return bytes
-            }
-
-            override fun writeBlocks(startBlock: Long, data: ByteArray) =
-                throw java.io.IOException("APFS is mounted read-only")
-
-            override fun close() {}
-        }
+        /** APFS volume [volumeIndex] of the container on [device], read-only. */
+        fun mount(device: RawBlockDevice, password: String?, volumeIndex: Int = 0): ApfsFileSystem =
+            ApfsFileSystem.mount(ReadOnlyRawBlockDevice(device), password, volumeIndex)
     }
 }

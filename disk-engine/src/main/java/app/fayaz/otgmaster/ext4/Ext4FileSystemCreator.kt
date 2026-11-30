@@ -1,52 +1,30 @@
 package app.fayaz.otgmaster.ext4
 
+import app.fayaz.otgmaster.block.ByteDriverRawView
 import app.fayaz.otgmaster.block.RawBlockDevice
+import app.fayaz.otgmaster.block.ReadOnlyBlockDeviceDriver
 import me.jahnen.libaums.core.driver.BlockDeviceDriver
 import me.jahnen.libaums.core.fs.FileSystem
 import me.jahnen.libaums.core.fs.FileSystemCreator
 import me.jahnen.libaums.core.partition.PartitionTableEntry
-import java.nio.ByteBuffer
 
 /**
- * Registers the ext2/3/4 driver with libaums [FileSystemFactory].
+ * The ext2/3/4 driver's entry for libaums' FileSystemFactory, and [mount] for the direct route.
  *
- * Detection: reads the first 2 KiB (covering the superblock at offset 1024)
- * and checks for the ext magic 0xEF53.  Registration priority must be higher
- * than the default FAT32 handler; use slot 2 (ExFAT uses slot 1).
+ * Detection: reads the first 4 sectors (covering the superblock at offset 1024) and checks
+ * for the ext magic 0xEF53.
  */
 class Ext4FileSystemCreator : FileSystemCreator {
 
-    override fun read(entry: PartitionTableEntry, blockDevice: BlockDeviceDriver): FileSystem? {
-        return try {
-            // Read 4 sectors = 2 KiB to cover the superblock.
-            val sectors = 4
-            val buf = ByteBuffer.allocate(sectors * blockDevice.blockSize)
-            blockDevice.read(0, buf)
-            if (!Ext4FileSystem.hasExtMagic(buf.array())) return null
+    /** The libaums factory route: [mount] over the byte device's blocks. */
+    override fun read(entry: PartitionTableEntry, blockDevice: BlockDeviceDriver): FileSystem? =
+        mount(ByteDriverRawView(blockDevice), readOnly = blockDevice is ReadOnlyBlockDeviceDriver)
 
-            val rawDevice = object : RawBlockDevice {
-                override val blockSize: Int  = blockDevice.blockSize
-                override val blockCount: Long = blockDevice.blocks
-
-                override fun readBlocks(startBlock: Long, blockCount: Int): ByteArray {
-                    val bytes = ByteArray(blockCount * blockSize)
-                    val bb    = ByteBuffer.wrap(bytes)
-                    blockDevice.read(startBlock * blockSize, bb)
-                    return bytes
-                }
-
-                override fun writeBlocks(startBlock: Long, data: ByteArray) {
-                    val bb = ByteBuffer.wrap(data)
-                    blockDevice.write(startBlock * blockSize, bb)
-                }
-
-                override fun close() {}
-            }
-
-            Ext4FileSystem.create(
-                rawDevice,
-                readOnly = blockDevice is app.fayaz.otgmaster.block.ReadOnlyBlockDeviceDriver,
-            )
+    companion object {
+        /** ext2/3/4 on [device], or null if it has no ext superblock or would not mount (logged). */
+        fun mount(device: RawBlockDevice, readOnly: Boolean): FileSystem? = try {
+            if (!Ext4FileSystem.hasExtMagic(device.readBlocks(0, 4))) null
+            else Ext4FileSystem.create(device, readOnly = readOnly)
         } catch (e: Exception) {
             android.util.Log.e("Ext4", "Failed to mount ext filesystem", e)
             // Swallowed here, so the caller only knew "no filesystem accepted it".

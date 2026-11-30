@@ -47,8 +47,6 @@ object MountCoordinator {
             OtgMasterState.unmountAllRequest = unmountAllRequest
             OtgMasterState.detachRequest = detachRequest
             OtgMasterState.onMountedChanged = ::mountedChanged
-            // Once per process: libaums keeps every registration (see DiskMounter). A screen did it in its onCreate.
-            app.fayaz.otgmaster.disk.DiskMounter.ensureRegistered()
             // Read grants a previous process extended and could not revoke (it crashed or was killed).
             if (OtgMasterState.mountedDrives.isEmpty()) {
                 app.fayaz.otgmaster.provider.VeraCryptDocumentProvider.revokeLeftoverGrants(appContext)
@@ -488,18 +486,13 @@ object MountCoordinator {
         // Readahead helps or hurts depending on the filesystem's metadata
         // layout — see CachedBlockDevice.NO_READAHEAD_BYTES.
         val cachedDevice = wrapWithCache(decryptedDevice, detected.displayName)
-        val byteDevice = me.jahnen.libaums.core.driver.ByteBlockDevice(
-            cachedDevice as me.jahnen.libaums.core.driver.BlockDeviceDriver
-        )
-        val fsDevice: me.jahnen.libaums.core.driver.BlockDeviceDriver =
-            if (r.readOnly) app.fayaz.otgmaster.block.ReadOnlyBlockDeviceDriver(byteDevice) else byteDevice
         val fileSystem = try {
             if (isApfs) {
-                app.fayaz.otgmaster.apfs.ApfsFileSystemCreator.mount(fsDevice, password, candidate.apfsVolume).also {
+                app.fayaz.otgmaster.disk.DiskMounter.mountApfs(cachedDevice, password, candidate.apfsVolume).also {
                     log(appContext.getString(R.string.log_unlock_successful))
                 }
             } else {
-                app.fayaz.otgmaster.disk.DiskMounter.mount(fsDevice)
+                app.fayaz.otgmaster.disk.DiskMounter.mount(cachedDevice, r.readOnly)
             }
         } catch (e: app.fayaz.otgmaster.apfs.ApfsFileSystem.WrongPasswordException) {
             throw e   // an unlock failure, reported (and cached credentials dropped) by the caller
@@ -558,12 +551,7 @@ object MountCoordinator {
         // libexfat keeps parsed, so FAT32 re-reads blocks instead (its warm
         // listing is 556 ms against exFAT's 30 ms).
         val cachedDevice = wrapWithCache(adapter, plain.filesystemName)
-        val byteDevice = me.jahnen.libaums.core.driver.ByteBlockDevice(
-            cachedDevice as me.jahnen.libaums.core.driver.BlockDeviceDriver
-        )
-        val fsDevice: me.jahnen.libaums.core.driver.BlockDeviceDriver =
-            if (readOnly) app.fayaz.otgmaster.block.ReadOnlyBlockDeviceDriver(byteDevice) else byteDevice
-        val fileSystem = app.fayaz.otgmaster.disk.DiskMounter.mount(fsDevice)
+        val fileSystem = app.fayaz.otgmaster.disk.DiskMounter.mount(cachedDevice, readOnly)
         val driveId = app.fayaz.otgmaster.extension.ExtensionContract.stableDriveId(
             deviceName, plain.startBlock, OtgMasterState.mountedDrives.map { it.id })
         val mountedDrive = MountedDrive(
@@ -699,9 +687,7 @@ object MountCoordinator {
         candidate: VolumeCandidate?,
         plain: Boolean,
     ): MountedDrive {
-        val byteDevice = me.jahnen.libaums.core.driver.ByteBlockDevice(
-            device as me.jahnen.libaums.core.driver.BlockDeviceDriver)
-        val fileSystem = app.fayaz.otgmaster.disk.DiskMounter.mount(byteDevice)
+        val fileSystem = app.fayaz.otgmaster.disk.DiskMounter.mount(device, readOnly = false)
         val displayName = old.sourceDeviceDisplayName ?: old.name
         val drive = old.copy(
             name = if (plain) appContext.getString(R.string.mounted_drive_name_plain, displayName, filesystemName, old.id)
