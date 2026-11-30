@@ -33,6 +33,44 @@ to a row here.
 
 ---
 
+## 2026-11-29: F3 step 2, direct dispatch over the raw device, OnePlus 7, Drive 2/2
+
+`arch/f3-direct-dispatch` at `669d6d0`: DiskMounter hands exFAT, ext, NTFS and APFS the cached
+raw device, instead of raw → libaums byte device → raw through FileSystemFactory. FAT32 keeps
+libaums' byte adapter. The host evidence is in the commit (DirectDispatchParityTest: both routes
+read the same blocks and see the same files on every filesystem, at 512- and 4096-byte blocks).
+
+OnePlus 7 (GM1901, Android 16), **benchmark** build `669d6d0` (SHA-256 `9270b580…`, matched on the
+phone), Drive 2/2 (`…EF451`). Every section, `tests=free,block,dir,path,seq,random,opens,write,
+unaligned,correct,bigwrite,fixtures`, on AC power at 100%. Every run mounted all 10 of the drive's
+partitions through the new route: FAT32, exFAT, NTFS and ext4 inside VeraCrypt, LUKS1, LUKS2,
+LUKS2-4K and BitLocker.
+
+| Partition | Write sections | bigwrite (2.2 GB) | Fixtures | Seq read 512 KiB | Cold list dense_short |
+|---|---|---|---|---|---|
+| D2VCEXFAT (VeraCrypt, exFAT) | write verify, unaligned A and B, correctness: ALL PASSED | 9.32 MB/s; after remount matches; tree SKIPPED (574 MB free) | **ALL 20974 MATCHED** | 33.21 MB/s | 644.1 ms |
+| D2VCNTFS (VeraCrypt, NTFS) | ALL PASSED | 3.25 MB/s; matches; tree SKIPPED | **ALL 20919 MATCHED** | 41.36 MB/s | 1334.4 ms |
+| D2VCEXT4 (VeraCrypt, ext4) | ALL PASSED | 6.30 MB/s; matches; tree SKIPPED | **ALL 21071 MATCHED** | 38.14 MB/s | 233.1 ms |
+| D2L4EXT4 (LUKS2 4K, ext4) | ALL PASSED | 6.16 MB/s; matches; tree SKIPPED | **ALL 20888 MATCHED** | 37.04 MB/s | 262.3 ms |
+| D2VCFAT32 (VeraCrypt, FAT32) | ALL PASSED | 8.46 MB/s; matches; tree SKIPPED | **ALL 20958 MATCHED** | 31.64 MB/s | 153.3 ms |
+
+Against the same phone and partitions before the change, the 0.5.3 benchmark build (`20b582c`,
+`matrix/op-053b-*`), as bigwrite / seq read 512 KiB / cold list dense_short:
+
+| Partition | 0.5.3 (`20b582c`) | F3 (`669d6d0`) |
+|---|---|---|
+| D2VCEXFAT | 8.30 / 33.96 MB/s / 638.6 ms | 9.32 / 33.21 MB/s / 644.1 ms |
+| D2VCNTFS | 3.12 / 39.82 MB/s / 1379.6 ms | 3.25 / 41.36 MB/s / 1334.4 ms |
+| D2VCEXT4 | 6.39 / 33.89 MB/s / 264.3 ms | 6.30 / 38.14 MB/s / 233.1 ms |
+| D2VCFAT32 | 7.84 / 31.57 MB/s / 163.6 ms | 8.46 / 31.64 MB/s / 153.3 ms |
+
+D2L4EXT4's bigwrite on `fc67086`, the LUKS fix, earlier the same day: 6.22 MB/s (F3: 6.16).
+
+**Written to the drive:** a 2.2 GB `BENCH_BIG/big.bin` on each of the five partitions, replacing
+the one there, and the reports. Ejected at 22:46. **Host check (11-30, laptop read-back, `verify_matrix_drive.py`): Drive 2/2 ALL CLEAN.**
+All 10 partitions passed their filesystem checker, and every fixture on each one matched the
+manifest. Each `big.bin` (2,200,000,000 B) matched its recipe, including the five F3 wrote.
+
 ## Commit hashes after the merge of #241
 
 #241 (LUKS2 with 4096-byte sectors used the wrong XTS tweak) was rebase-merged; the tree at
