@@ -33,6 +33,21 @@ to a row here.
 
 ---
 
+## Commit hashes after the merge of #241
+
+#241 (LUKS2 with 4096-byte sectors used the wrong XTS tweak) was rebase-merged; the tree at
+`6165356` is the PR head's.
+
+| In the PR | On `main` | |
+|---|---|---|
+| `070b08f` | `3ae7ded` | fix(luks): LUKS2 with 4096-byte sectors used the wrong XTS tweak |
+| `a66c116` | `4af9e7a` | docs: record the LUKS2 4K tweak fix on Drives 4 and 2/2, and both host checks |
+| `095b300` | `2ab90a6` | docs: #227's hash table; slice 6's D2L2EXFAT writes are host-checked CLEAN |
+| `423e9b8` | `6165356` | test(e2e): rebuild the LUKS2-4K images once per checkout, with the dm-crypt tweak |
+
+The hardware rows above name `fc67086`, the fix before it was rebased onto #227; it is
+`070b08f` here and `3ae7ded` on `main`.
+
 ## Commit hashes after the merge of #227
 
 #227 (slice 6: the screens run in ":ui") was rebase-merged; the tree at `11f6ce1` is the PR
