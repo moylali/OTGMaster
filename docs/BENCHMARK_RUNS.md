@@ -33,6 +33,23 @@ to a row here.
 
 ---
 
+## Commit hashes after the merge of #247
+
+#247 (F3 step 2, direct dispatch; the pt-BR store listing from #194) was rebase-merged; the
+tree at `2014909` is the PR head's.
+
+| In the PR | On `main` | |
+|---|---|---|
+| `669d6d0` | `cd772b1` | feat(engine): mount by direct dispatch over the raw device (F3, step 2) |
+| `2ab2e18` | `f0f96c1` | docs: #241's hash table |
+| `9ef4121` | `7244f90` | Add Brazilian Portuguese (pt-BR) store listing |
+| `7230cda` | `011ba5d` | fix(store): the pt-BR listing in plain text, a short description that fits, and Play can create it |
+| `341aed9` | `04e6fc5` | fix(i18n): pt-BR plurals, the count in "one" and the "many" form |
+| `abcfb22` | `81513bd` | test(e2e): findVisible asks the app again on every retry, not the cached tree |
+| `6ca9b10` | `2014909` | docs: record F3 direct dispatch on the OnePlus 7 with Drive 2/2, host-checked CLEAN |
+
+The F3 run below names `669d6d0`, the APK it measured. On `main` that commit is `cd772b1`.
+
 ## 2026-11-29: F3 step 2, direct dispatch over the raw device, OnePlus 7, Drive 2/2
 
 `arch/f3-direct-dispatch` at `669d6d0`: DiskMounter hands exFAT, ext, NTFS and APFS the cached
