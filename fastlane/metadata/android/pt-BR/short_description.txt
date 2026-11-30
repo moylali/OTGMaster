@@ -1,1 +1,1 @@
-Montar unidades USB criptografadas com VeraCrypt, LUKS, BitLocker e APFS em dispositivos Android sem root.
+Montar unidades USB VeraCrypt, LUKS, BitLocker e APFS no Android sem root

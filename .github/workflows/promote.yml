@@ -116,7 +116,12 @@ jobs:
                       value = text(name)
                       if value is not None:
                           listing[field] = value
-                  ok(requests.patch(f"{EDIT}/listings/{lang}", headers=headers, json=listing))
+                  # patch changes an existing listing. A language Play has no listing for yet
+                  # (pt-BR, the first time) is created with update, which a 404 from patch means.
+                  r = requests.patch(f"{EDIT}/listings/{lang}", headers=headers, json=listing)
+                  if r.status_code == 404:
+                      r = requests.put(f"{EDIT}/listings/{lang}", headers=headers, json=listing)
+                  ok(r)
                   print(f"Listing {lang}: {sorted(k for k in listing if k != 'language')}")
 
                   images = lang_dir / "images"
