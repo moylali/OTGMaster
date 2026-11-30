@@ -186,6 +186,16 @@ ensure_testdata() {
     if [ ! -f "$TESTDATA_DIR/m_bitlocker_ntfs/test.img" ] || [ ! -f "$TESTDATA_DIR/m_luks2_ext2/test.img" ]; then
         echo "Generating the support-matrix fixtures..."
         python3 scripts/make_e2e_matrix.py || { echo "Matrix fixture generation failed!"; exit 1; }
+        touch "$TESTDATA_DIR/.luks2_4k_tweak_512"
+    fi
+
+    # The LUKS2-4K images built before 070b08f2 carry the wrong XTS tweak (whole sectors
+    # instead of dm-crypt's 512-byte units), which the fixed app reads as noise past the
+    # first 4 KiB. They are rebuilt once in each checkout, and the stamp records it.
+    if [ ! -f "$TESTDATA_DIR/.luks2_4k_tweak_512" ]; then
+        echo "Rebuilding the LUKS2-4K fixtures with the dm-crypt tweak..."
+        python3 scripts/make_e2e_matrix.py luks2_4k || { echo "LUKS2-4K fixture generation failed!"; exit 1; }
+        touch "$TESTDATA_DIR/.luks2_4k_tweak_512"
     fi
 
     # BitLocker To Go (#184), added to the matrix after the rest was generated.

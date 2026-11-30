@@ -1344,8 +1344,9 @@ runs left on it: read the drive back, run
 `python3 scripts/luks_payload.py retweak <LABEL>.img password123 -` on each LUKS2-4K
 image, check it with `verify_matrix_drive.py --only <LABEL>`, write it back with
 `write_matrix_drive.sh … --only <LABEL>`, then run `verify_volume.sh` on the partition,
-which goes through the kernel. The E2E images (`testdata/m_luks2_4k_*`) are generated
-when absent, so delete them and they are rebuilt correctly. Status, 2026-11-28: Drive 4
+which goes through the kernel. The E2E images (`testdata/m_luks2_4k_*`) are rebuilt by
+`scripts/run_e2e_tests.sh` once in each checkout, when `testdata/.luks2_4k_tweak_512` is
+missing (`python3 scripts/make_e2e_matrix.py luks2_4k` does the same by hand). Status, 2026-11-28: Drive 4
 and Drive 2/2 (`…EF451`, which replaces the broken Drive 2) converted; Drive 3 not yet.
 
 Pass the device by serial rather than by `/dev/sdX`, which changes between plug-ins:
