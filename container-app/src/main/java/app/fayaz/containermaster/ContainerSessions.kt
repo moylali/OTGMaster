@@ -6,7 +6,6 @@ import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import app.fayaz.otgmaster.block.CachedBlockDevice
 import app.fayaz.otgmaster.block.ChannelBlockDevice
-import app.fayaz.otgmaster.block.ReadOnlyBlockDeviceDriver
 import app.fayaz.otgmaster.core.DocumentSource
 import app.fayaz.otgmaster.core.MountRegistry
 import app.fayaz.otgmaster.core.MountedTree
@@ -19,7 +18,6 @@ import app.fayaz.otgmaster.veracrypt.VeraCryptUnlocker
 import app.fayaz.otgmaster.veracrypt.VolumeCandidate
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import me.jahnen.libaums.core.driver.ByteBlockDevice
 import me.jahnen.libaums.core.fs.FileSystem
 import java.io.FileInputStream
 import java.security.MessageDigest
@@ -203,7 +201,7 @@ object ContainerSessions : MountRegistry {
         writeChannel = if (readOnlyReason == null) java.io.FileOutputStream(descriptor.fileDescriptor).channel else null)
 
     private fun mountOver(cached: CachedBlockDevice, readOnlyReason: String?): FileSystem =
-        DiskMounter.mount(if (readOnlyReason == null) ByteBlockDevice(cached) else ReadOnlyBlockDeviceDriver(ByteBlockDevice(cached)))
+        DiskMounter.mount(cached, readOnly = readOnlyReason != null)
 
     /**
      * Opens the VeraCrypt container [uri] with [password] and [pim]: reads it through its
@@ -451,15 +449,14 @@ object ContainerSessions : MountRegistry {
             if (detected is app.fayaz.otgmaster.fs.DetectedFilesystem.Unsupported) { unsupported = detected.reason; continue }
             if (detected !is app.fayaz.otgmaster.fs.DetectedFilesystem.Supported) continue
             val cached = CachedBlockDevice(part, readAheadBytes = CachedBlockDevice.DEFAULT_READAHEAD_BYTES)
-            val driver = ReadOnlyBlockDeviceDriver(ByteBlockDevice(cached))
             val fs = if (detected.displayName == "APFS") {
                 try {
-                    app.fayaz.otgmaster.apfs.ApfsFileSystemCreator.mount(driver, String(password).ifEmpty { null })
+                    DiskMounter.mountApfs(cached, String(password).ifEmpty { null })
                 } catch (e: app.fayaz.otgmaster.apfs.ApfsFileSystem.WrongPasswordException) {
                     CmLog.log("Could not open $masked: its APFS volume is encrypted, and the password is wrong or missing")
                     throw IllegalArgumentException("wrong or missing password", e)
                 }
-            } else DiskMounter.mount(driver)
+            } else DiskMounter.mount(cached, readOnly = true)
             val session = veraCryptSession(id, displayName, uri, fs, java.io.Closeable {}, descriptor, format = format)
             synchronized(this) {
                 if (sessions.any { it.id == id }) { session.close(); throw AlreadyOpenException() }

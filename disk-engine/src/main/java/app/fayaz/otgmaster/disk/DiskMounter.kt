@@ -1,24 +1,39 @@
 package app.fayaz.otgmaster.disk
 
+import app.fayaz.otgmaster.apfs.ApfsFileSystem
+import app.fayaz.otgmaster.apfs.ApfsFileSystemCreator
+import app.fayaz.otgmaster.block.RawBlockDevice
+import app.fayaz.otgmaster.block.RawBlockDeviceAdapter
+import app.fayaz.otgmaster.block.ReadOnlyBlockDeviceDriver
+import app.fayaz.otgmaster.block.ReadOnlyRawBlockDevice
+import app.fayaz.otgmaster.exfat.ExFatFileSystemCreator
+import app.fayaz.otgmaster.ext4.Ext4FileSystemCreator
+import app.fayaz.otgmaster.ntfs.NtfsFileSystemCreator
 import me.jahnen.libaums.core.driver.BlockDeviceDriver
+import me.jahnen.libaums.core.driver.ByteBlockDevice
 import me.jahnen.libaums.core.fs.FileSystem
 import me.jahnen.libaums.core.fs.FileSystemFactory
+import me.jahnen.libaums.core.fs.fat32.Fat32FileSystem
 import me.jahnen.libaums.core.partition.PartitionTableEntry
 
 /**
- * Mounts the filesystem on a byte device with the engine's drivers (architecture proposal, F3).
+ * Mounts the filesystem on a device with the engine's drivers (architecture proposal, F3).
  *
- * The first step is mechanical: the same libaums [FileSystemFactory] dispatch as before, in
- * the same order (libaums' FAT32 and exFAT at priority 1, then ext2/3/4, NTFS and APFS at 2),
- * but registered here, once per process, instead of by MainActivity. That had two costs:
- * nothing could mount without OTG Master's activity (Container Master has none of it), and
- * libaums keeps every registration, so each MainActivity.onCreate (a rotation, a theme
- * change, the activity coming back after Android destroyed it) added four more creators. A
- * volume no driver accepted was then probed again by every duplicate, and a driver that
- * failed logged its failure once per copy.
+ * [mount] dispatches directly. exFAT, ext2/3/4, NTFS and APFS read the (cached, decrypted) raw
+ * device they are given, block for block. Before, each read went raw → libaums byte device →
+ * raw again, through FileSystemFactory. Only FAT32 still goes through libaums' byte adapter,
+ * because its driver is libaums' own and reads bytes.
  *
- * APFS with a password does not come through here: it needs the volume's password, and
- * MainActivity calls ApfsFileSystemCreator.mount directly, as before.
+ * The order is the factory's: FAT32, exFAT, ext, NTFS, APFS. Each driver keeps its own way of
+ * declining. FAT32, exFAT and ext return nothing, so the next one is tried. NTFS and APFS
+ * throw once their signature matched, so the caller can log why that volume would not mount.
+ *
+ * Read-only is enforced twice. The driver mounts read-only, so it skips housekeeping writes
+ * (exFAT's dirty flag, ext's journal and orphan handling). And the device itself refuses every
+ * write, for the whole mount: [ReadOnlyRawBlockDevice] on the raw route,
+ * [ReadOnlyBlockDeviceDriver] on FAT32's byte route, which has no read-only mode of its own.
+ *
+ * [mountThroughFactory] is the route this replaced, kept so tests can compare the two.
  */
 object DiskMounter {
 
@@ -29,24 +44,57 @@ object DiskMounter {
     internal var registrations = 0
         private set
 
-    /** Registers the engine's drivers with libaums, the first time only. */
+    /** Registers the engine's drivers with libaums, the first time only (for [mountThroughFactory]). */
     @Synchronized
     fun ensureRegistered() {
         if (registered) return
-        FileSystemFactory.registerFileSystem(app.fayaz.otgmaster.exfat.ExFatFileSystemCreator(), 1)
-        FileSystemFactory.registerFileSystem(app.fayaz.otgmaster.ext4.Ext4FileSystemCreator(), 2)
-        FileSystemFactory.registerFileSystem(app.fayaz.otgmaster.ntfs.NtfsFileSystemCreator(), 2)
-        FileSystemFactory.registerFileSystem(app.fayaz.otgmaster.apfs.ApfsFileSystemCreator(), 2)
+        FileSystemFactory.registerFileSystem(ExFatFileSystemCreator(), 1)
+        FileSystemFactory.registerFileSystem(Ext4FileSystemCreator(), 2)
+        FileSystemFactory.registerFileSystem(NtfsFileSystemCreator(), 2)
+        FileSystemFactory.registerFileSystem(ApfsFileSystemCreator(), 2)
         registrations += 4
         registered = true
     }
 
     /**
-     * The filesystem on [device], from the first driver that accepts it.
+     * The filesystem on [device], from the first driver that accepts it. With [readOnly],
+     * nothing is written to [device] by the mount, by reads, or at unmount.
      *
-     * @throws FileSystemFactory.UnsupportedFileSystemException if none does
+     * [device] is not closed by the mount or by the filesystem; its owner closes it.
+     *
+     * @throws FileSystemFactory.UnsupportedFileSystemException if no driver accepts it
      */
-    fun mount(device: BlockDeviceDriver): FileSystem {
+    fun mount(device: RawBlockDevice, readOnly: Boolean): FileSystem {
+        fat32(device, readOnly)?.let { return it }
+        val raw = if (readOnly) ReadOnlyRawBlockDevice(device) else device
+        ExFatFileSystemCreator.mount(raw, readOnly)?.let { return it }
+        Ext4FileSystemCreator.mount(raw, readOnly)?.let { return it }
+        NtfsFileSystemCreator.mount(raw, readOnly)?.let { return it }
+        if (ApfsFileSystem.hasSignature(raw.readBlocks(0, 1))) return ApfsFileSystemCreator.mount(raw, password = null)
+        throw FileSystemFactory.UnsupportedFileSystemException()
+    }
+
+    /**
+     * APFS volume [volumeIndex] on [device], unlocked with [password] when it is encrypted.
+     * Always read-only.
+     */
+    fun mountApfs(device: RawBlockDevice, password: String?, volumeIndex: Int = 0): ApfsFileSystem =
+        ApfsFileSystemCreator.mount(device, password, volumeIndex)
+
+    /** libaums' FAT32 over the byte adapter, or null when [device] is not FAT32. */
+    private fun fat32(device: RawBlockDevice, readOnly: Boolean): FileSystem? {
+        val blocks = device as? BlockDeviceDriver ?: RawBlockDeviceAdapter(device)
+        val bytes = ByteBlockDevice(blocks)
+        return Fat32FileSystem.read(if (readOnly) ReadOnlyBlockDeviceDriver(bytes) else bytes)
+    }
+
+    /**
+     * The route [mount] replaced: libaums' FileSystemFactory over a byte device, with the
+     * engine's creators registered once. Kept for the parity tests.
+     *
+     * @throws FileSystemFactory.UnsupportedFileSystemException if no driver accepts it
+     */
+    fun mountThroughFactory(device: BlockDeviceDriver): FileSystem {
         ensureRegistered()
         return FileSystemFactory.createFileSystem(PartitionTableEntry(0, 0, 0), device)
     }

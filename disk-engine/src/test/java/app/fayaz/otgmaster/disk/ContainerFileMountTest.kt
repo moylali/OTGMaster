@@ -2,8 +2,6 @@ package app.fayaz.otgmaster.disk
 
 import app.fayaz.otgmaster.block.CachedBlockDevice
 import app.fayaz.otgmaster.block.ChannelBlockDevice
-import app.fayaz.otgmaster.block.RawBlockDeviceAdapter
-import app.fayaz.otgmaster.block.ReadOnlyBlockDeviceDriver
 import app.fayaz.otgmaster.core.resolve
 import app.fayaz.otgmaster.format.ExFatFormatter
 import app.fayaz.otgmaster.veracrypt.ContainerType
@@ -13,7 +11,6 @@ import app.fayaz.otgmaster.veracrypt.VeraCryptImages
 import app.fayaz.otgmaster.veracrypt.VeraCryptUnlocker
 import app.fayaz.otgmaster.veracrypt.VeraCryptVolumeCreator
 import app.fayaz.otgmaster.veracrypt.VolumeCandidate
-import me.jahnen.libaums.core.driver.ByteBlockDevice
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -54,7 +51,7 @@ class ContainerFileMountTest {
         VeraCryptImages.ImageDevice(img).use { dev ->
             val vol = VeraCryptVolumeCreator.create(dev, password.copyOf(), 1, VeraCryptCipher.AES, VeraCryptHash.SHA512)
             ExFatFormatter.format(vol, totalSectors = VeraCryptVolumeCreator.dataBytes(img.length() / 512) / 512, label = "CM")
-            val fs = DiskMounter.mount(ByteBlockDevice(RawBlockDeviceAdapter(vol)))
+            val fs = DiskMounter.mount(vol, readOnly = false)
             val docs = fs.rootDirectory.createDirectory("Docs")
             docs.createFile("Manual.pdf").apply { write(0, ByteBuffer.wrap(manual)); flush(); close() }
             fs.rootDirectory.createFile("empty.txt").close()
@@ -70,7 +67,7 @@ class ContainerFileMountTest {
             val decrypted = VeraCryptUnlocker().unlock(dev, candidate, pw, pim = 1)
             try {
                 val cached = CachedBlockDevice(decrypted, readAheadBytes = CachedBlockDevice.DEFAULT_READAHEAD_BYTES)
-                val fs = DiskMounter.mount(ReadOnlyBlockDeviceDriver(ByteBlockDevice(cached)))
+                val fs = DiskMounter.mount(cached, readOnly = true)
                 try {
                     return block(UsbFileDocumentSource(fs) { "opened read-only" })
                 } finally {
@@ -123,7 +120,7 @@ class ContainerFileMountTest {
         VeraCryptImages.ImageDevice(luks).use { dev ->
             val vol = app.fayaz.otgmaster.luks.LuksVolumeCreator.create(dev, "luks-container-test".toByteArray())
             ExFatFormatter.format(vol, totalSectors = vol.blockCount, label = "CML")
-            val fs = DiskMounter.mount(ByteBlockDevice(RawBlockDeviceAdapter(vol)))
+            val fs = DiskMounter.mount(vol, readOnly = false)
             fs.rootDirectory.createFile("Manual.pdf").apply { write(0, ByteBuffer.wrap(manual)); flush(); close() }
             (fs as? app.fayaz.otgmaster.exfat.ExFatFileSystem)?.unmount()
             vol.close()
@@ -137,8 +134,8 @@ class ContainerFileMountTest {
             val dev = ChannelBlockDevice(raf.channel)
             val decrypted = app.fayaz.otgmaster.luks.LuksUnlocker().unlock(dev, 0, dev.blockCount, "luks-container-test".toByteArray())
             try {
-                val fs = DiskMounter.mount(ReadOnlyBlockDeviceDriver(ByteBlockDevice(
-                    CachedBlockDevice(decrypted, readAheadBytes = CachedBlockDevice.DEFAULT_READAHEAD_BYTES))))
+                val fs = DiskMounter.mount(
+                    CachedBlockDevice(decrypted, readAheadBytes = CachedBlockDevice.DEFAULT_READAHEAD_BYTES), readOnly = true)
                 try {
                     val src = UsbFileDocumentSource(fs) { "opened read-only" }
                     val node = src.resolve(listOf("Manual.pdf"))!!
