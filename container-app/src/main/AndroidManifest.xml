@@ -39,11 +39,17 @@
                 <data android:mimeType="application/x-zip-compressed" />
                 <data android:mimeType="application/x-iso9660-image" />
                 <data android:mimeType="application/x-cd-image" />
+                <data android:mimeType="application/x-iso-image" />
                 <data android:mimeType="application/x-tar" />
                 <data android:mimeType="application/gzip" />
                 <data android:mimeType="application/x-gzip" />
                 <data android:mimeType="application/x-compressed-tar" />
+                <!-- .tgz, as Android's own MIME map names it (checked on Android 16), and .tar under
+                     the other name some file managers give it. -->
+                <data android:mimeType="application/x-gtar-compressed" />
+                <data android:mimeType="application/x-gtar" />
                 <data android:mimeType="application/x-7z-compressed" />
+                <data android:mimeType="application/x-raw-disk-image" />
                 <data android:mimeType="application/x-apple-diskimage" />
                 <data android:mimeType="application/octet-stream" />
             </intent-filter>
