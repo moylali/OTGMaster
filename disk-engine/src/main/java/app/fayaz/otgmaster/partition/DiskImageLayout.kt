@@ -75,17 +75,35 @@ object DiskImageLayout {
      * signatures random bytes all but never show. A VeraCrypt file is random from byte 0, and
      * FilesystemDetector takes ext from 2 bytes (0xEF53 at 1080) and HFS+ from 2 more, so 1
      * VeraCrypt file in about 65,536 would have been offered as a disk image and could not have
-     * been unlocked. ext also needs a plausible superblock, and HFS+ and F2FS, which Container
-     * Master cannot read anyway, are not looked for.
+     * been unlocked. So ext needs a plausible superblock and HFS+ a plausible volume header, and
+     * F2FS, which Container Master cannot read anyway, is not looked for.
      */
     private fun startsWithVolume(head: ByteArray): Boolean {
         if (head.size < 512) return false
         if (ascii(head, 3, 8) == BITLOCKER_OEM || startsWith(head, LUKS_MAGIC)) return true
         return when (val d = FilesystemDetector.detectFromBytes(head)) {
-            is DetectedFilesystem.Supported -> !d.displayName.startsWith("ext") || plausibleExt(head)
+            is DetectedFilesystem.Supported -> when {
+                d.displayName.startsWith("ext") -> plausibleExt(head)
+                d.displayName == "HFS+" -> plausibleHfs(head)
+                else -> true
+            }
             is DetectedFilesystem.Unsupported -> d.displayName == "FAT16" || d.displayName == "FAT12"
             DetectedFilesystem.Unknown -> false
         }
+    }
+
+    /**
+     * An HFS+ or HFSX volume header at 1024 (big-endian): "H+" with version 4 or "HX" with
+     * version 5, and an allocation block size that is a power of two from 512 bytes to 1 MiB.
+     */
+    private fun plausibleHfs(head: ByteArray): Boolean {
+        if (head.size < 1024 + 44) return false
+        val b = ByteBuffer.wrap(head).order(ByteOrder.BIG_ENDIAN)
+        val signature = b.getShort(1024).toInt() and 0xFFFF
+        val version = b.getShort(1026).toInt() and 0xFFFF
+        val blockSize = b.getInt(1024 + 40)
+        val signed = (signature == 0x482B && version == 4) || (signature == 0x4858 && version == 5)
+        return signed && blockSize in 512..(1 shl 20) && blockSize and (blockSize - 1) == 0
     }
 
     /** An ext superblock at 1024 whose block size (2^(10+n), n ≤ 6), revision (0 or 1), state and error policy are valid. */
