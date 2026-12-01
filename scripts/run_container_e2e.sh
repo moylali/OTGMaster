@@ -188,6 +188,17 @@ for f in hello.txt.aes flower-v3.jpg.aes; do
   want=$(sha256sum testdata-container/aes/$f | cut -d' ' -f1)
   [ "$want" = "$(adb -s "$S" shell sha256sum /sdcard/Download/$f 2>/dev/null | cut -d' ' -f1)" ] || adb -s "$S" push testdata-container/aes/$f /sdcard/Download/$f >/dev/null
 done
+# The owner's Mac samples (CM_SAMPLES=<folder>, opt-in: they are not in the repository): disk
+# images and sparse bundles hdiutil made, HFS+ and APFS, and cm-sample.sha256, the checksums the
+# Mac took of the 9 files each holds. Pushed to Download when missing or different.
+if [ -n "${CM_SAMPLES:-}" ]; then
+  for f in cm-hfs-zlib.dmg cm-hfs-lzfse.dmg cm-apfs-lzfse.dmg; do
+    [ "$(sha256sum "$CM_SAMPLES/$f" | cut -d' ' -f1)" = "$(adb -s "$S" shell sha256sum /sdcard/Download/$f 2>/dev/null | cut -d' ' -f1)" ] || adb -s "$S" push "$CM_SAMPLES/$f" /sdcard/Download/$f >/dev/null
+  done
+  for d in cm-hfs.sparsebundle cm-apfs.sparsebundle; do
+    adb -s "$S" shell test -f /sdcard/Download/$d/Info.plist || adb -s "$S" push "$CM_SAMPLES/$d" /sdcard/Download/$d >/dev/null
+  done
+fi
 adb -s "$S" shell input keyevent KEYCODE_WAKEUP
 DEVICE="$(adb -s "$S" shell getprop ro.product.model | tr -d '\r') / Android $(adb -s "$S" shell getprop ro.build.version.release | tr -d '\r')"
 
@@ -599,6 +610,27 @@ case_image_invalid() {
   [ -z "$(open_ids)" ] || { fail "something opened"; return 1; }
 }
 
+# sample_reads <tree>: every file in cm-sample.sha256 read through the grant, by SHA-256.
+sample_reads() {
+  local n=0 h p r
+  while read -r h p; do p=${p#./}
+    r=$(read_sha "$1" "$p"); [ "$r" = "\"sha256\": \"$h\"" ] || { echo "$p: $r"; return 1; }; n=$((n + 1))
+  done < "$CM_SAMPLES/cm-sample.sha256"
+  echo "$n files"; }
+
+case_mac_samples() {
+  [ -n "${CM_SAMPLES:-}" ] || { SKIP=1; WHY="CM_SAMPLES not set (the owner's Mac samples)"; return 1; }
+  local f out id tree r
+  for f in cm-hfs-zlib.dmg cm-hfs-lzfse.dmg cm-apfs-lzfse.dmg cm-hfs.sparsebundle cm-apfs.sparsebundle; do
+    lock_all >/dev/null; cm_front
+    case $f in *.sparsebundle) pick_folder "$f" ;; *) pick "$f" ;; esac || { fail "could not pick $f"; return 1; }
+    out=$(unlock ""); [[ "$out" == opened\ * ]] || { fail "$f: $out"; return 1; }
+    id=${out#opened }; tree=$(grant "$id"); [ -n "$tree" ] || { fail "$f: no grant"; return 1; }
+    r=$(sample_reads "$tree") || { fail "$f: $r"; return 1; }
+    echo "  $f: $r match"
+  done
+}
+
 case_screen_settings() {
   cm_front
   local X; X=$(dump)
@@ -697,6 +729,7 @@ run_case image_gpt "A GPT image: the partitions show their GPT names, and the se
 run_case image_whole "An ext4 volume written straight to the file, no partition table: one whole-image volume, opened read-only, flower.jpg reads by SHA-256." case_image_whole
 run_case image_apfs "The APFS GPT disk a Mac made, as a raw image: its APFS partition is listed, opens read-only, and flower.jpg reads by SHA-256." case_image_apfs
 run_case image_invalid "An MBR whose partitions 1 and 2 overlap and whose 3 runs past the end: each is listed with the reason and none can be opened." case_image_invalid
+run_case mac_samples "The owner's Mac samples (opt-in, CM_SAMPLES): hdiutil disk images with HFS+ (zlib and LZFSE) and APFS (LZFSE) inside, and HFS+ and APFS sparse bundles, each opened with no password; all 9 files of each read through saf-probe's grant match the SHA-256 the Mac took." case_mac_samples
 run_case lock_all_service "The foreground service runs while a container is open; Lock all closes it and the service stops; the container file is unchanged." case_lock_all_service
 
 {

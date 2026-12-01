@@ -230,6 +230,17 @@ class DiskImageLayoutTest {
     }
 
     @Test
+    fun anHfsPlusVolumeWrittenStraightToTheFileIsOneWholeSlice() {
+        tool("mkfs.hfsplus")
+        val f = file(16L shl 20)
+        val (rc, out) = run("mkfs.hfsplus", "-v", "MAC", f.path)
+        assertEquals("mkfs.hfsplus failed:\n$out", 0, rc)
+        val l = layout(f)!!
+        assertEquals(Scheme.WHOLE, l.scheme)
+        assertEquals("HFS+", l.slices.single().fileSystem)
+    }
+
+    @Test
     fun rangesPastTheEndOrOnTheTableAreListedAndNeverOpened() {
         val vol = fat32(40, "OK", mapOf("one.bin" to one))
         val blocks = vol.length() / 512
