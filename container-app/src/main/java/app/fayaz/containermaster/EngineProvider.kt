@@ -72,6 +72,7 @@ class EngineProvider : ContentProvider() {
                         ContainerFormat.RESTIC -> ContainerSessions.openRestic(ctx, uri, name, password)
                         ContainerFormat.DMG -> ContainerSessions.openDmg(ctx, uri, name, password)
                         ContainerFormat.SPARSEBUNDLE -> ContainerSessions.openSparseBundle(ctx, uri, name, password)
+                        ContainerFormat.IMAGE -> ContainerSessions.openImage(ctx, uri, name, b.getInt(K_SLICE, 1))
                         ContainerFormat.TAR, ContainerFormat.TARGZ, ContainerFormat.SEVENZIP ->
                             ContainerSessions.openArchive(ctx, uri, name, ContainerFormat.valueOf(b.getString(K_FORMAT)!!), password)
                     }
@@ -87,6 +88,20 @@ class EngineProvider : ContentProvider() {
                     SessionService.opening = false
                     // Lets the service stop if this open failed and nothing else is open.
                     runCatching { SessionService.start(ctx) }
+                }
+            }
+            M_SLICES -> {
+                try {
+                    val slices = ContainerSessions.imageSlices(ctx, Uri.parse(arg), extras?.getString(K_NAME) ?: "image")
+                    out.putParcelableArrayList(K_SLICES, ArrayList(slices.map { sl ->
+                        Bundle().apply {
+                            putInt("number", sl.number); putString("name", sl.name); putLong("bytes", sl.blockCount * 512)
+                            putString("fs", sl.fileSystem); putString("problem", sl.problem)
+                        }
+                    }))
+                } catch (e: Exception) {
+                    CmLog.log("Could not read the image's partitions: ${e.message ?: e.javaClass.simpleName}")
+                    out.putString(K_MESSAGE, e.message ?: e.javaClass.simpleName)
                 }
             }
             M_LOCK -> ContainerSessions.lock(ctx, arg ?: "")
@@ -114,6 +129,7 @@ class EngineProvider : ContentProvider() {
         val STATE_URI: Uri = Uri.parse("content://$AUTHORITY/state")
         const val M_STATE = "state"; const val M_DETECT = "detect"; const val M_OPEN = "open"
         const val M_LOCK = "lock"; const val M_LOCK_ALL = "lockAll"; const val M_SET_IDLE = "setIdle"; const val M_CLEAR_LOGS = "clearLogs"
+        const val M_SLICES = "slices"; const val K_SLICES = "slices"; const val K_SLICE = "slice"
         const val K_OPEN = "open"; const val K_LOGS = "logs"; const val K_IDLE = "idle"; const val K_FORMAT = "format"
         const val K_ID = "id"; const val K_WRITABLE = "writable"; const val K_NAME = "name"; const val K_PASSWORD = "password"; const val K_PIM = "pim"
         const val K_RESULT = "result"; const val K_MESSAGE = "message"

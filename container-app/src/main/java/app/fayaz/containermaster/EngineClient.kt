@@ -79,6 +79,33 @@ class EngineClient(context: Context) {
         }
     }
 
+    /** One volume of a disk image: what is in it, or why it cannot be opened ([problem]). */
+    data class Slice(val number: Int, val name: String, val bytes: Long, val fileSystem: String?, val problem: String?)
+
+    /** The volumes of the disk image [uri]; or the reason it could not be read. */
+    fun slices(uri: Uri, name: String): Pair<List<Slice>, String?> {
+        val b = call(EngineProvider.M_SLICES, uri.toString(), Bundle().apply { putString(EngineProvider.K_NAME, name) })
+        @Suppress("DEPRECATION")
+        val list = b.getParcelableArrayList<Bundle>(EngineProvider.K_SLICES).orEmpty().map {
+            Slice(it.getInt("number"), it.getString("name") ?: "", it.getLong("bytes"), it.getString("fs"), it.getString("problem"))
+        }
+        return list to b.getString(EngineProvider.K_MESSAGE)
+    }
+
+    /** Opens volume [number] of the disk image [uri], read-only. */
+    fun openSlice(uri: Uri, name: String, number: Int): OpenResult {
+        val b = call(EngineProvider.M_OPEN, uri.toString(), Bundle().apply {
+            putString(EngineProvider.K_FORMAT, ContainerFormat.IMAGE.name); putString(EngineProvider.K_NAME, name)
+            putInt(EngineProvider.K_SLICE, number)
+        })
+        return when (b.getString(EngineProvider.K_RESULT)) {
+            EngineProvider.R_OK -> OpenResult.Ok
+            EngineProvider.R_ALREADY -> OpenResult.AlreadyOpen
+            EngineProvider.R_WRONG -> OpenResult.WrongPassword
+            else -> OpenResult.Failed(b.getString(EngineProvider.K_MESSAGE) ?: "unknown error")
+        }
+    }
+
     fun lock(id: String) { call(EngineProvider.M_LOCK, id) }
     fun lockAll() { call(EngineProvider.M_LOCK_ALL) }
     fun setIdle(minutes: Int) { call(EngineProvider.M_SET_IDLE, extras = Bundle().apply { putInt(EngineProvider.K_IDLE, minutes) }) }

@@ -157,6 +157,8 @@ private fun Screen(theme: String, incoming: Uri?, onIncomingTaken: () -> Unit, o
     val open = state.open
     val logs = state.logs
     var picked by remember { mutableStateOf<Picked?>(null) }
+    // A disk image's volumes (F20), read once it is picked; null until then.
+    var slices by remember { mutableStateOf<List<EngineClient.Slice>?>(null) }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var pim by remember { mutableStateOf("") }
@@ -239,6 +241,14 @@ private fun Screen(theme: String, incoming: Uri?, onIncomingTaken: () -> Unit, o
         }
     }
     LaunchedEffect(incoming) { incoming?.let { onIncomingTaken(); take(it, handedOver = true) } }
+    LaunchedEffect(picked) {
+        slices = null
+        val p = picked ?: return@LaunchedEffect
+        if (p.format != ContainerFormat.IMAGE) return@LaunchedEffect
+        val (list, problem) = withContext(Dispatchers.IO) { runCatching { engine.slices(p.uri, p.name) }.getOrElse { emptyList<EngineClient.Slice>() to it.message } }
+        slices = list
+        if (problem != null) message = failed.replace("%s", problem)
+    }
 
     Box(Modifier.fillMaxSize()) {
         Scaffold(
@@ -285,6 +295,7 @@ private fun Screen(theme: String, incoming: Uri?, onIncomingTaken: () -> Unit, o
                                 ContainerFormat.RESTIC -> R.string.format_restic
                                 ContainerFormat.DMG -> R.string.format_dmg
                                 ContainerFormat.SPARSEBUNDLE -> R.string.format_sparsebundle
+                                ContainerFormat.IMAGE -> R.string.format_image
                             }), style = MaterialTheme.typography.bodySmall, modifier = Modifier.desc("format"))
                         }
                     }
@@ -357,6 +368,42 @@ private fun Screen(theme: String, incoming: Uri?, onIncomingTaken: () -> Unit, o
                     Button(enabled = !busy, modifier = Modifier.desc("open_zip"), onClick = {
                         picked?.let { openWithoutPassword(it) }
                     }) { Text(stringResource(R.string.open_archive)) }
+                }
+                // A disk image: each volume opens on its own, read-only, and the list stays up so a
+                // sibling can be opened after it.
+                if (picked?.format == ContainerFormat.IMAGE) slices?.let { list ->
+                    for (sl in list) {
+                        Card(Modifier.fillMaxWidth()) {
+                            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(sl.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.desc("slice_${sl.number}"))
+                                    Text(stringResource(R.string.image_slice_details,
+                                        android.text.format.Formatter.formatFileSize(context, sl.bytes), sl.fileSystem ?: sl.problem ?: ""),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (sl.problem != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.desc("slice_${sl.number}_details"))
+                                }
+                                Button(enabled = !busy && sl.problem == null && sl.fileSystem != null,
+                                    modifier = Modifier.desc("open_slice_${sl.number}"), onClick = {
+                                        val p = picked ?: return@Button
+                                        busy = true; message = null
+                                        SessionService.start(context)
+                                        scope.launch {
+                                            message = withContext(Dispatchers.IO) {
+                                                when (val r = engine.openSlice(p.uri, p.name, sl.number)) {
+                                                    EngineClient.OpenResult.Ok -> null
+                                                    EngineClient.OpenResult.AlreadyOpen -> already
+                                                    EngineClient.OpenResult.WrongPassword -> failed.replace("%s", "wrong password")
+                                                    is EngineClient.OpenResult.Failed -> failed.replace("%s", r.message)
+                                                }
+                                            }
+                                            busy = false
+                                            if (message == null) showOpen = true
+                                        }
+                                    }) { Text(stringResource(R.string.open_archive)) }
+                            }
+                        }
+                    }
                 }
                 message?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.desc("message")) }
 

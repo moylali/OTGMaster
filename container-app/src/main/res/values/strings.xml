@@ -75,5 +75,8 @@
     <string name="choose_folder">Choose a backup folder</string>
     <string name="format_restic">This is a restic repository. Enter its password. Its snapshots open read-only, one folder each.</string>
     <string name="format_dmg">This is a macOS disk image. It opens read-only. Enter a password only if the APFS volume inside is encrypted.</string>
+    <string name="format_image">This is a disk image. Each volume in it opens read-only, as a place of its own in the Files app.</string>
+    <!-- A disk image's volume: its size, then its filesystem or why it cannot be opened. -->
+    <string name="image_slice_details">%1$s · %2$s</string>
     <string name="format_sparsebundle">This is a macOS sparse bundle. It opens read-only. Enter a password only if the APFS volume inside is encrypted.</string>
 </resources>
