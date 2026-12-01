@@ -34,6 +34,8 @@ object ContainerSessions : MountRegistry {
     const val READ_ONLY_REASON = "Container Master opens containers read-only"
     /** A VeraCrypt or LUKS file asked for read and write whose provider gave read access only. */
     const val NO_WRITE_ACCESS = "The app that holds this file gave read access only"
+    /** A write would have reached the protected hidden volume, so the outer volume takes no more writes. */
+    const val HIDDEN_PROTECTION_TRIGGERED = "Hidden volume protection stopped a write that would have damaged the hidden volume"
 
     /**
      * One open container: its tree, how the screen and Report issue describe it, and how it is
@@ -62,14 +64,16 @@ object ContainerSessions : MountRegistry {
 
     private fun veraCryptSession(id: String, name: String, uri: Uri, fs: FileSystem,
                                  decrypted: java.io.Closeable, descriptor: java.io.Closeable, format: String = "VeraCrypt",
-                                 device: ChannelBlockDevice? = null, containerReadOnly: String? = READ_ONLY_REASON) =
+                                 device: ChannelBlockDevice? = null, containerReadOnly: String? = READ_ONLY_REASON,
+                                 protection: app.fayaz.otgmaster.veracrypt.HiddenVolumeProtection? = null) =
         sessionOf(id, name, uri, fs, decrypted, descriptor, format, device,
             // A filesystem the engine only reads stays read-only in a container opened for writing.
             containerReadOnly ?: (fs as? app.fayaz.otgmaster.apfs.ApfsFileSystem)?.readOnlyReason
-                ?: (fs as? app.fayaz.otgmaster.hfs.HfsFileSystem)?.readOnlyReason)
+                ?: (fs as? app.fayaz.otgmaster.hfs.HfsFileSystem)?.readOnlyReason, protection)
 
     private fun sessionOf(id: String, name: String, uri: Uri, fs: FileSystem, decrypted: java.io.Closeable,
-                          descriptor: java.io.Closeable, format: String, device: ChannelBlockDevice?, readOnlyReason: String?) =
+                          descriptor: java.io.Closeable, format: String, device: ChannelBlockDevice?, readOnlyReason: String?,
+                          protection: app.fayaz.otgmaster.veracrypt.HiddenVolumeProtection?) =
         Session(id, name, uri, format,
             fileSystemName = when (fs) {
                 is app.fayaz.otgmaster.exfat.ExFatFileSystem -> "exFAT"
@@ -80,7 +84,9 @@ object ContainerSessions : MountRegistry {
                 else -> "FAT32"
             },
             capacityBytes = runCatching { fs.capacity }.getOrNull(),
-            tree = UsbFileDocumentSource(fs) { readOnlyReason },
+            // Once hidden volume protection has stopped a write, every write is refused, as in
+            // VeraCrypt: the provider then offers none.
+            tree = UsbFileDocumentSource(fs) { if (protection?.triggered == true) HIDDEN_PROTECTION_TRIGGERED else readOnlyReason },
             session = fs,
             readOnlyReason = readOnlyReason,
             free = { if (readOnlyReason == null) runCatching { fs.freeSpace }.getOrDefault(0L) else 0L },
@@ -101,6 +107,22 @@ object ContainerSessions : MountRegistry {
             device?.let { d -> runCatching { d.close() }.onFailure { CmLog.log("Could not finish writing ${app.fayaz.otgmaster.feedback.PathMask.mark(name)}: ${it.message}") } }
             runCatching { descriptor.close() }
         }
+
+    /**
+     * VeraCrypt's unlock options, as OTG Master's form has them (architecture proposal F8; the
+     * owner's parity decision for 0.1.0). The engine takes the cipher and hash as given rather than
+     * trying every combination, as VeraCrypt's own form does.
+     */
+    class VeraCryptOptions(
+        val cipher: app.fayaz.otgmaster.veracrypt.VeraCryptCipher = app.fayaz.otgmaster.veracrypt.VeraCryptCipher.AES,
+        val hash: app.fayaz.otgmaster.veracrypt.VeraCryptHash = app.fayaz.otgmaster.veracrypt.VeraCryptHash.SHA512,
+        /** Read in the engine through the app's grant on each; order matters, as in VeraCrypt. */
+        val keyfiles: List<Uri> = emptyList(),
+        /** The headers VeraCrypt keeps in the volume's last 128 KiB, for a damaged main header. */
+        val useBackupHeader: Boolean = false,
+        /** The hidden volume's credentials: the outer volume, opened for writing, protects it. */
+        val protectHidden: app.fayaz.otgmaster.veracrypt.HiddenVolumeCredentials? = null,
+    )
 
     private val sessions = CopyOnWriteArrayList<Session>()
     private val _open = MutableStateFlow<List<Session>>(emptyList())
@@ -181,6 +203,16 @@ object ContainerSessions : MountRegistry {
      * that take a password; null for the others. The screen looks a saved password up by it
      * when the same file is picked again, whatever URI the picker gives this time.
      */
+    /** The ID a VeraCrypt file's hidden volume opens under: its header's salt is at 64 KiB. */
+    internal fun hiddenIdFor(context: Context, uri: Uri): String? = runCatching {
+        context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            val ch = FileInputStream(pfd.fileDescriptor).channel
+            val b = java.nio.ByteBuffer.allocate(64); var p = 65536L
+            while (b.hasRemaining()) { if (ch.read(b, p).also { p += it } < 0) return@use null }
+            idForSalt(b.array())
+        }
+    }.getOrNull()
+
     internal fun passwordIdFor(format: ContainerFormat, head: ByteArray): String? = when (format) {
         ContainerFormat.VERACRYPT -> if (head.size >= 64) idForSalt(head.copyOf(64)) else null
         ContainerFormat.LUKS -> if (head.size >= 208) idForLuks(head) else null
@@ -221,16 +253,25 @@ object ContainerSessions : MountRegistry {
      * @throws IllegalArgumentException for a wrong password or PIM, or a file that is not one
      * @throws AlreadyOpenException if the same file is open
      */
-    fun openVeraCrypt(context: Context, uri: Uri, displayName: String, password: CharArray, pim: Int?, writable: Boolean = false): Session {
+    fun openVeraCrypt(context: Context, uri: Uri, displayName: String, password: CharArray, pim: Int?, writable: Boolean = false,
+                      options: VeraCryptOptions = VeraCryptOptions()): Session {
         val masked = app.fayaz.otgmaster.feedback.PathMask.mark(displayName)
-        CmLog.log("Opening $masked as VeraCrypt (PIM ${if (pim == null) "default" else "custom"})")
+        CmLog.log("Opening $masked as VeraCrypt (${options.cipher.displayName}, ${options.hash.displayName}, PIM " +
+            (if (pim == null) "default" else "custom") +
+            (if (options.keyfiles.isNotEmpty()) ", ${options.keyfiles.size} keyfile(s)" else "") +
+            (if (options.useBackupHeader) ", backup header" else "") +
+            (if (options.protectHidden != null) ", protecting the hidden volume" else "") + ")")
         val t0 = android.os.SystemClock.elapsedRealtime()
         try {
-            return openVeraCryptLogged(context, uri, displayName, password, pim, writable, masked).also {
+            return openVeraCryptLogged(context, uri, displayName, password, pim, writable, masked, options).also {
                 CmLog.log("Unlocked and mounted $masked (${it.fileSystemName}, ${if (it.readOnlyReason == null) "read and write" else "read-only"}) in ${android.os.SystemClock.elapsedRealtime() - t0} ms; open as ${it.id}")
             }
+        } catch (e: app.fayaz.otgmaster.veracrypt.HiddenVolumeCredentialsException) {
+            // The outer volume's password was right; the hidden volume's credentials were not.
+            CmLog.log("Could not protect the hidden volume of $masked: ${e.message}")
+            throw java.io.IOException(e.message, e)
         } catch (e: IllegalArgumentException) {
-            CmLog.log("Could not unlock $masked: wrong password or PIM, or not a VeraCrypt volume")
+            CmLog.log("Could not unlock $masked: wrong password, PIM, keyfiles, encryption or hash, or not a VeraCrypt volume")
             throw e
         } catch (e: AlreadyOpenException) {
             CmLog.log("$masked is already open")
@@ -242,20 +283,45 @@ object ContainerSessions : MountRegistry {
     }
 
     private fun openVeraCryptLogged(context: Context, uri: Uri, displayName: String, password: CharArray, pim: Int?,
-                                    writable: Boolean, masked: String): Session {
+                                    writable: Boolean, masked: String, options: VeraCryptOptions): Session {
         val (descriptor, readOnlyReason) = openDescriptor(context, uri, writable, masked)
         try {
             val device = deviceOver(descriptor, readOnlyReason)
-            val id = idForSalt(device.readBlocks(0, 1).copyOf(64))
-            // Before the key derivation: the same file picked through another URI is refused here.
-            if (sessions.any { it.id == id }) throw AlreadyOpenException()
             val candidate = VolumeCandidate(displayName, 0, device.blockCount, ContainerType.VERACRYPT)
+            // Both headers, as VeraCrypt tries them: the outer volume's password opens the outer
+            // volume, the hidden volume's opens the hidden one. Protection applies only to writes.
             val decrypted = VeraCryptUnlocker().unlock(device, candidate, password, pim = pim,
-                headers = VeraCryptUnlocker.Headers.STANDARD_ONLY)
+                keyfiles = options.keyfiles.ifEmpty { null }, contentResolver = context.contentResolver,
+                cipher = options.cipher, hash = options.hash,
+                protect = options.protectHidden.takeIf { readOnlyReason == null },
+                headers = VeraCryptUnlocker.Headers.BOTH, useBackupHeader = options.useBackupHeader)
             try {
+                // The ID comes from the salt of the header that opened: a hidden volume's is at
+                // 64 KiB, so the outer and the hidden volume of one file are two containers.
+                val hidden = decrypted.volumeType == app.fayaz.otgmaster.veracrypt.VeraCryptVolumeType.HIDDEN
+                val id = idForSalt(device.readBlocks(if (hidden) 128 else 0, 1).copyOf(64))
+                if (sessions.any { it.id == id }) throw AlreadyOpenException()
+                val protection = decrypted.hiddenVolumeProtection
+                protection?.onTriggered = {
+                    CmLog.log("Hidden volume protection: a write to $masked would have reached its hidden volume and was refused; " +
+                        "the outer volume takes no more writes until it is locked")
+                }
                 val cached = CachedBlockDevice(decrypted, readAheadBytes = CachedBlockDevice.DEFAULT_READAHEAD_BYTES)
-                val fs = mountOver(cached, readOnlyReason)
-                val session = veraCryptSession(id, displayName, uri, fs, decrypted, descriptor, device = device, containerReadOnly = readOnlyReason)
+                val fs = try {
+                    mountOver(cached, readOnlyReason)
+                } catch (e: me.jahnen.libaums.core.fs.FileSystemFactory.UnsupportedFileSystemException) {
+                    // It decrypted: say what is inside rather than a bare "unsupported".
+                    val inside = runCatching { app.fayaz.otgmaster.fs.FilesystemDetector.detect(cached) }.getOrNull()
+                    throw java.io.IOException((inside as? app.fayaz.otgmaster.fs.DetectedFilesystem.Unsupported)?.reason
+                        ?: "It unlocked, but holds no filesystem Container Master reads", e)
+                }
+                val format = when (decrypted.volumeType) {
+                    app.fayaz.otgmaster.veracrypt.VeraCryptVolumeType.HIDDEN -> "VeraCrypt hidden volume"
+                    app.fayaz.otgmaster.veracrypt.VeraCryptVolumeType.OUTER -> "VeraCrypt, hidden volume protected"
+                    else -> "VeraCrypt"
+                }
+                val session = veraCryptSession(id, displayName, uri, fs, decrypted, descriptor, format = format,
+                    device = device, containerReadOnly = readOnlyReason, protection = protection)
                 synchronized(this) {
                     if (sessions.any { it.id == id }) { session.close(); throw AlreadyOpenException() }
                     touch(id)
@@ -798,7 +864,7 @@ object ContainerSessions : MountRegistry {
     }
 
     /** What a picked file looks like: its format, and for a format with a password its ID. */
-    data class Detected(val format: ContainerFormat, val passwordId: String?)
+    data class Detected(val format: ContainerFormat, val passwordId: String?, val hiddenPasswordId: String? = null)
 
     /** The format a picked file looks like, from its first 4 KiB, and its ID; logged. */
     fun detect(context: Context, uri: Uri, displayName: String): Detected {
@@ -833,7 +899,8 @@ object ContainerSessions : MountRegistry {
             ContainerFormat.SPARSEBUNDLE -> "a macOS sparse bundle"
             ContainerFormat.IMAGE -> "a disk image, opened read-only without a password"
         })
-        return Detected(format, passwordIdFor(format, head))
+        return Detected(format, passwordIdFor(format, head),
+            if (format == ContainerFormat.VERACRYPT) hiddenIdFor(context, uri) else null)
     }
 
     fun lockAll(context: Context) = sessions.map { it.id }.forEach { lock(context, it) }

@@ -72,6 +72,21 @@
     <string name="format_targz">This is a gzip-compressed TAR archive. It opens without a password, read-only.</string>
     <string name="format_7z">This is a 7z archive. Enter its password if it has one. It opens read-only.</string>
     <string name="password_if_any">Password (leave empty if none)</string>
+    <string name="vc_more_options">More options</string>
+    <string name="vc_fewer_options">Fewer options</string>
+    <string name="vc_encryption">Encryption</string>
+    <string name="vc_hash">Hash</string>
+    <string name="vc_no_keyfiles">No keyfiles</string>
+    <string name="vc_keyfiles">Keyfiles: %1$s</string>
+    <string name="vc_add_keyfiles">Add keyfiles</string>
+    <string name="vc_clear_keyfiles">Clear</string>
+    <string name="vc_backup_header">Use the backup header</string>
+    <string name="vc_protect_hidden">Protect the hidden volume</string>
+    <string name="vc_protect_hidden_description">Open the outer volume for writing, and refuse any write that would reach the hidden volume inside it. Needs the hidden volume\'s password.</string>
+    <string name="vc_hidden_password">Hidden volume password</string>
+    <string name="vc_hidden_pim">Hidden volume PIM (if any)</string>
+    <string name="vc_hidden_encryption">Hidden volume encryption</string>
+    <string name="vc_hidden_hash">Hidden volume hash</string>
     <string name="supported_types_title">What Container Master opens</string>
     <string-array name="supported_types">
         <item>VeraCrypt volumes (.hc, .tc or any name)</item>
