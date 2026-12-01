@@ -33,6 +33,16 @@ to a row here.
 
 ---
 
+## Commit hashes after the merge of #250
+
+#250 (raw disk images in Container Master, F20) was rebase-merged; the tree at `4acd931` is the
+PR head's.
+
+| In the PR | On `main` | |
+|---|---|---|
+| `5c8f339` | `ec89729` | docs: #247's hash table |
+| `d8f7701` | `4acd931` | feat(container): raw disk images open read-only, one root per partition (F20) |
+
 ## Commit hashes after the merge of #247
 
 #247 (F3 step 2, direct dispatch; the pt-BR store listing from #194) was rebase-merged; the
