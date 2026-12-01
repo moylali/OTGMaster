@@ -199,6 +199,21 @@ if [ -n "${CM_SAMPLES:-}" ]; then
     adb -s "$S" shell test -f /sdcard/Download/$d/Info.plist || adb -s "$S" push "$CM_SAMPLES/$d" /sdcard/Download/$d >/dev/null
   done
 fi
+# VeraCrypt's options (OTG Master's fixtures, made by desktop VeraCrypt; docs/TEST_DATA.md): each
+# volume goes to Download as cm-vc-<case>.hc, its keyfiles as cm-key-<case>-<name>, so each picks by
+# a name no other file has.
+VC_CASES="serpent twofish serpent_aes unlock_opt_aes_twofish unlock_opt_serpent_twofish_aes unlock_opt_twofish_serpent aes_twofish_serpent_argon2
+  fat32_keyfile fat32_keyfile_pim unlock_opt_keyfiles_2 unlock_opt_keyfiles_only unlock_opt_no_pim unlock_opt_backup_header
+  hidden_unlock hidden_outer_unlock hidden_wrong_password hidden_opt_cipher hidden_opt_hash hidden_opt_keyfile hidden_opt_pim
+  hidden_protect_safe hidden_protect_trigger hidden_protect_wrong_password"
+for c in $VC_CASES; do
+  [ -f testdata/$c/test.img ] || { echo "testdata/$c is missing: the VeraCrypt option fixtures come with OTG Master's E2E (docs/TEST_DATA.md)"; exit 1; }
+  [ "$(sha256sum testdata/$c/test.img | cut -d' ' -f1)" = "$(adb -s "$S" shell sha256sum /sdcard/Download/cm-vc-$c.hc 2>/dev/null | cut -d' ' -f1)" ] \
+    || adb -s "$S" push testdata/$c/test.img /sdcard/Download/cm-vc-$c.hc >/dev/null
+  for k in testdata/$c/*.key; do [ -f "$k" ] || continue
+    adb -s "$S" shell test -f "/sdcard/Download/cm-key-$c-$(basename "$k")" || adb -s "$S" push "$k" "/sdcard/Download/cm-key-$c-$(basename "$k")" >/dev/null
+  done
+done
 adb -s "$S" shell input keyevent KEYCODE_WAKEUP
 DEVICE="$(adb -s "$S" shell getprop ro.product.model | tr -d '\r') / Android $(adb -s "$S" shell getprop ro.build.version.release | tr -d '\r')"
 
@@ -633,6 +648,128 @@ case_mac_samples() {
   done
 }
 
+# The form's lower controls scroll into view: tap_down <pattern> swipes up until it can tap.
+tap_down() { local i; for i in 1 2 3 4; do tap "$1" && return 0; swipe_up; sleep 1; done; return 1; }
+# cipher_name "AES-Twofish-Serpent" -> AES_TWOFISH_SERPENT (VeraCryptCipher); hash "SHA-512" -> SHA512, "Argon2" -> ARGON2.
+enum_name() { echo "$1" | tr 'a-z-' 'A-Z_' | sed 's/^SHA_/SHA/'; }
+# add_keyfiles <desc> <case> <names...>: each through the picker, found by its unique name.
+add_keyfiles() {
+  local desc=$1 c=$2 k; shift 2
+  for k in "$@"; do
+    tap_down "content-desc=\"add_$desc\"" || return 1; sleep 4
+    local X; X=$(dump)
+    if echo "$X" | grep -q 'content-desc="Clear query"'; then tap 'content-desc="Clear query"'
+    elif echo "$X" | grep -q 'text="Search this device"'; then tap 'text="Search this device"'
+    else tap 'content-desc="Search"'; fi; sleep 1
+    adb -s "$S" shell input text "cm-key-$c-${k%.*}"; adb -s "$S" shell input keyevent KEYCODE_ENTER; sleep 4
+    tap "text=\"cm-key-$c-$k\"" || return 1; sleep 3
+  done; }
+# vc_form <case>: picks cm-vc-<case>.hc and fills the form from testdata/<case>: password ("none"
+# is empty), PIM, encryption, hash and keyfiles; [backup] also turns on the backup header.
+vc_form() {
+  local c=$1 d=testdata/$1
+  cm_front; pick "cm-vc-$c.hc" || { echo "could not pick cm-vc-$c.hc"; return 1; }
+  local pw; pw=$(cat $d/password.txt); [ "$pw" = none ] && pw=""
+  tap 'content-desc="password"'; sleep 1; clear_field; [ -n "$pw" ] && adb -s "$S" shell input text "$pw"; adb -s "$S" shell input keyevent KEYCODE_BACK; sleep 1
+  tap 'content-desc="pim"'; sleep 1; clear_field; [ -s $d/pim.txt ] && adb -s "$S" shell input text "$(cat $d/pim.txt)"; adb -s "$S" shell input keyevent KEYCODE_BACK; sleep 1
+  tap_down 'content-desc="vc_options"' || { echo "no More options"; return 1; }; sleep 1
+  # Encryption and hash are chosen only when not the defaults (AES, SHA-512), as a user would.
+  local ci; ci=$(enum_name "$(cat $d/cipher.txt 2>/dev/null)")
+  if [ -n "$ci" ] && [ "$ci" != AES ]; then tap_down 'content-desc="vc_cipher"'; sleep 1; tap "content-desc=\"vc_cipher_$ci\"" || { echo "no cipher $ci"; return 1; }; sleep 1; fi
+  local ha; ha=$(enum_name "$(cat $d/hash.txt 2>/dev/null)")
+  if [ -n "$ha" ] && [ "$ha" != SHA512 ]; then tap_down 'content-desc="vc_hash"'; sleep 1; tap "content-desc=\"vc_hash_$ha\"" || { echo "no hash $ha"; return 1; }; sleep 1; fi
+  local keys; keys=$(cd $d && ls *.key 2>/dev/null | grep -v '^hidden' | tr '\n' ' ')
+  [ -n "$keys" ] && { add_keyfiles keyfiles "$c" $keys || { echo "keyfiles not added"; return 1; }; }
+  [ "${2:-}" = backup ] && { tap_down 'content-desc="backup_header"' || { echo "no backup header switch"; return 1; }; sleep 1; }
+  return 0; }
+# vc_unlock: taps Unlock and prints "opened <id>" or "message: <text>", as unlock does.
+vc_unlock() {
+  tap_down 'content-desc="unlock"' || { echo "message: no Unlock"; return 1; }
+  local X i; for i in $(seq 1 180); do sleep 1; X=$(dump)
+    echo "$X" | grep -q 'content-desc="message"' && break
+    echo "$X" | grep -q 'content-desc="chosen_file"' || break; done
+  if echo "$X" | grep -q 'content-desc="message"'; then
+    echo "message: $(echo "$X" | grep -oE 'text="[^"]*"[^>]*content-desc="message"' | sed -E 's/text="([^"]*)".*/\1/')"
+  else echo "opened $(open_ids | tail -1)"; fi; }
+
+# vc_option_case <case> [backup]: the option must decrypt the volume. A FAT16 fixture proves it by
+# reaching "FAT16 is not supported"; the others open and flower.jpg reads by SHA-256.
+vc_option_case() {
+  local c=$1 f; f=$(vc_form "$@") || { fail "$f"; return 1; }
+  local out; out=$(vc_unlock)
+  if [ -s testdata/$c/expected_fs.txt ]; then
+    [[ "$out" == *"$(cat testdata/$c/expected_fs.txt) is not supported"* ]] || { fail "expected the $(cat testdata/$c/expected_fs.txt) refusal, which proves it decrypted; got '$out'"; return 1; }
+    return 0
+  fi
+  [[ "$out" == opened\ * ]] || { fail "unlock: $out"; return 1; }
+  local tree; tree=$(grant "${out#opened }"); [ -n "$tree" ] || { fail "no grant"; return 1; }
+  local file=flower.jpg want=$FLOWER
+  local r; r=$(read_sha "$tree" $file); [ "$r" = "\"sha256\": \"$want\"" ] || { fail "$file: $r"; return 1; }
+}
+
+# hidden_case <case>: the hidden or outer volume opens by its own password with its own ID and file.
+hidden_case() {
+  local c=$1 f; f=$(vc_form "$c") || { fail "$f"; return 1; }
+  local out; out=$(vc_unlock); [[ "$out" == opened\ * ]] || { fail "unlock: $out"; return 1; }
+  local id=${out#opened } salt_at=0; [ "$(cat testdata/$c/expected_volume_tag.txt)" = HIDDEN ] && salt_at=65536
+  local want; want=$(python3 -c 'import hashlib,sys; f=open(sys.argv[1],"rb"); f.seek(int(sys.argv[2])); print(hashlib.sha256(b"veracrypt-salt:"+f.read(64)).hexdigest()[:10])' testdata/$c/test.img $salt_at)
+  [ "$id" = "$want" ] || { fail "opened as $id, expected $want (the salt of the header at $salt_at)"; return 1; }
+  panel_open
+  if [ $salt_at = 65536 ]; then on_screen 'VeraCrypt hidden volume' || { fail "the panel does not say hidden volume"; panel_close; return 1; }; fi
+  panel_close
+  local tree; tree=$(grant "$id"); [ -n "$tree" ] || { fail "no grant"; return 1; }
+  local r; r=$(read_sha "$tree" "$(cat testdata/$c/expect_file.txt)"); [[ "$r" == '"sha256"'* ]] || { fail "$(cat testdata/$c/expect_file.txt): $r"; return 1; }
+  r=$(read_sha "$tree" flower.jpg); [ "$r" = "\"sha256\": \"$FLOWER\"" ] || { fail "flower.jpg: $r"; return 1; }
+}
+
+case_hidden_wrong_password() {
+  local f; f=$(vc_form hidden_wrong_password) || { fail "$f"; return 1; }
+  local out; out=$(vc_unlock); [[ "$out" == message:* ]] || { fail "a wrong password opened: $out"; return 1; }
+  [ -z "$(open_ids)" ] || { fail "something opened"; return 1; }
+}
+
+# The hidden volume's raw bytes, which protection must keep: its data area from its own header.
+hidden_region_sha() {
+  python3 - "$1" "$(cat testdata/$2/hidden_password.txt)" "$(cat testdata/$2/hidden_pim.txt)" <<'PY'
+import hashlib, sys
+sys.path.insert(0, "scripts")
+import fill_veracrypt_volume as v
+_, start, size = v.open_header(sys.argv[1], sys.argv[2], int(sys.argv[3] or 0), header_offset=65536)
+with open(sys.argv[1], "rb") as f:
+    f.seek(start); print(hashlib.sha256(f.read(size)).hexdigest())
+PY
+}
+
+# protect_case <case> <bytes> <expect: lands|refused>: Read-only mode off, the outer volume opened
+# with the hidden volume's credentials; a write of <bytes> through saf-probe's write grant, then
+# the host checks the hidden volume's bytes are unchanged.
+protect_case() {
+  local c=$1 bytes=$2 expect=$3 f
+  set_read_only off
+  f=$(vc_form "$c") || { fail "$f"; set_read_only on; return 1; }
+  tap_down 'content-desc="protect_hidden"' || { fail "no Protect the hidden volume"; set_read_only on; return 1; }; sleep 1
+  tap_down 'content-desc="hidden_password"'; sleep 1; clear_field; adb -s "$S" shell input text "$(cat testdata/$c/hidden_password.txt)"; adb -s "$S" shell input keyevent KEYCODE_BACK; sleep 1
+  tap_down 'content-desc="hidden_pim"'; sleep 1; clear_field; adb -s "$S" shell input text "$(cat testdata/$c/hidden_pim.txt)"; adb -s "$S" shell input keyevent KEYCODE_BACK; sleep 1
+  local out; out=$(vc_unlock)
+  if [ "$expect" = wrong ]; then
+    set_read_only on
+    [[ "$out" == *"hidden volume"* ]] || { fail "expected the hidden volume's credentials refused; got '$out'"; return 1; }
+    return 0
+  fi
+  [[ "$out" == opened\ * ]] || { fail "unlock: $out"; set_read_only on; return 1; }
+  local id=${out#opened }
+  panel_open; on_screen 'hidden volume protected' || { fail "the panel does not say hidden volume protected"; panel_close; set_read_only on; return 1; }; panel_close
+  local tree; tree=$(grant_rw "$id"); [ -n "$tree" ] || { fail "no write grant"; set_read_only on; return 1; }
+  local w; w=$(probe write --es tree "'$tree'" --es name cm-protect.bin --ei bytes "$bytes" --ez keep true)
+  lock_all; set_read_only on
+  if [ "$expect" = lands ]; then echo "$w" | grep -q '"match": true' || { fail "the write clear of the hidden volume did not land: $w"; return 1; }
+  else echo "$w" | grep -q '"match": true' && { fail "a write reaching the hidden volume landed: $w"; return 1; }; fi
+  local tmp; tmp=$(mktemp -d); adb -s "$S" pull /sdcard/Download/cm-vc-$c.hc "$tmp/c.img" >/dev/null
+  local before after; before=$(hidden_region_sha testdata/$c/test.img $c); after=$(hidden_region_sha "$tmp/c.img" $c)
+  rm -rf "$tmp"; adb -s "$S" push testdata/$c/test.img /sdcard/Download/cm-vc-$c.hc >/dev/null
+  [ -n "$before" ] && [ "$before" = "$after" ] || { fail "the hidden volume changed ($before -> $after)"; return 1; }
+}
+
 case_screen_settings() {
   cm_front
   local X; X=$(dump)
@@ -758,6 +895,26 @@ run_case image_whole "An ext4 volume written straight to the file, no partition 
 run_case image_apfs "The APFS GPT disk a Mac made, as a raw image: its APFS partition is listed, opens read-only, and flower.jpg reads by SHA-256." case_image_apfs
 run_case image_invalid "An MBR whose partitions 1 and 2 overlap and whose 3 runs past the end: each is listed with the reason and none can be opened." case_image_invalid
 run_case mac_samples "The owner's Mac samples (opt-in, CM_SAMPLES): hdiutil disk images with HFS+ (zlib and LZFSE) and APFS (LZFSE) inside, and HFS+ and APFS sparse bundles, each opened with no password; all 9 files of each read through saf-probe's grant match the SHA-256 the Mac took." case_mac_samples
+for c in serpent twofish serpent_aes unlock_opt_aes_twofish unlock_opt_serpent_twofish_aes unlock_opt_twofish_serpent; do
+  run_case vc_cipher_$c "VeraCrypt, encryption $(cat testdata/$c/cipher.txt) chosen under More options (desktop VeraCrypt's volume): it decrypts." vc_option_case $c
+done
+run_case vc_cascade_argon2 "VeraCrypt AES-Twofish-Serpent with Argon2, both chosen under More options: it decrypts and flower.jpg reads." vc_option_case aes_twofish_serpent_argon2
+run_case vc_keyfile "VeraCrypt with a password and one keyfile, added through the picker: it opens and flower.jpg reads." vc_option_case fat32_keyfile
+run_case vc_keyfile_pim "A password, a keyfile and PIM 123." vc_option_case fat32_keyfile_pim
+run_case vc_keyfiles_2 "A password and two keyfiles, in order." vc_option_case unlock_opt_keyfiles_2
+run_case vc_keyfiles_only "Two keyfiles and no password." vc_option_case unlock_opt_keyfiles_only
+run_case vc_no_pim "No PIM: VeraCrypt's default iterations." vc_option_case unlock_opt_no_pim
+run_case vc_backup_header "Use the backup header, on a volume whose main header is damaged." vc_option_case unlock_opt_backup_header backup
+run_case vc_hidden_unlock "The hidden volume's password opens the hidden volume, under the ID from its own header at 64 KiB, the panel says so, and its own file and flower.jpg read." hidden_case hidden_unlock
+run_case vc_hidden_outer "The outer volume's password on the same file opens the outer volume, under the main header's ID, with its decoy file." hidden_case hidden_outer_unlock
+run_case vc_hidden_wrong_password "A password that is neither volume's is refused, and nothing opens." case_hidden_wrong_password
+run_case vc_hidden_cipher "A hidden volume encrypted Serpent-Twofish-AES opens with that chosen." vc_option_case hidden_opt_cipher
+run_case vc_hidden_hash "A hidden volume with Argon2 opens with that chosen." vc_option_case hidden_opt_hash
+run_case vc_hidden_keyfile "A hidden volume with a keyfile opens with it." vc_option_case hidden_opt_keyfile
+run_case vc_hidden_pim "A hidden volume with PIM 7 opens with it." vc_option_case hidden_opt_pim
+run_case vc_protect_safe "Read-only mode off, Protect the hidden volume with its password: the outer volume opens for writing, a 1 MiB write lands, and the host finds the hidden volume's bytes unchanged." protect_case hidden_protect_safe 1048576 lands
+run_case vc_protect_trigger "The same, with a 28 MiB write that would reach the hidden volume: refused, and the host finds the hidden volume's bytes unchanged." protect_case hidden_protect_trigger 29360128 refused
+run_case vc_protect_wrong_password "Protection with a wrong hidden volume password: the outer volume does not open, and the message says the hidden volume's credentials." protect_case hidden_protect_wrong_password 0 wrong
 run_case lock_all_service "The foreground service runs while a container is open; Lock all closes it and the service stops; the container file is unchanged." case_lock_all_service
 
 {

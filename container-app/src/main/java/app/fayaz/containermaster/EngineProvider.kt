@@ -55,16 +55,19 @@ class EngineProvider : ContentProvider() {
                     .getOrElse { CmLog.log("Could not read the chosen file: ${it.message}"); ContainerSessions.Detected(ContainerFormat.VERACRYPT, null) }
                 out.putString(K_FORMAT, d.format.name)
                 d.passwordId?.let { out.putString(K_ID, it) }
+                d.hiddenPasswordId?.let { out.putString(K_HIDDEN_ID, it) }
             }
             M_OPEN -> {
                 val b = extras ?: Bundle()
                 val uri = Uri.parse(arg); val name = b.getString(K_NAME) ?: "container"
                 val password = b.getCharArray(K_PASSWORD) ?: CharArray(0)
                 val pim = if (b.containsKey(K_PIM)) b.getInt(K_PIM) else null
+                val hiddenPassword = b.getCharArray(K_HIDDEN_PASSWORD)
                 SessionService.opening = true
                 try {
-                    when (ContainerFormat.valueOf(b.getString(K_FORMAT) ?: "VERACRYPT")) {
-                        ContainerFormat.VERACRYPT -> ContainerSessions.openVeraCrypt(ctx, uri, name, password, pim, b.getBoolean(K_WRITABLE))
+                    val session = when (ContainerFormat.valueOf(b.getString(K_FORMAT) ?: "VERACRYPT")) {
+                        ContainerFormat.VERACRYPT -> ContainerSessions.openVeraCrypt(ctx, uri, name, password, pim, b.getBoolean(K_WRITABLE),
+                            veraCryptOptions(b, hiddenPassword))
                         ContainerFormat.LUKS -> ContainerSessions.openLuks(ctx, uri, name, password, b.getBoolean(K_WRITABLE))
                         ContainerFormat.AESCRYPT -> ContainerSessions.openAesCrypt(ctx, uri, name, password)
                         ContainerFormat.ZIP -> ContainerSessions.openZip(ctx, uri, name)
@@ -77,6 +80,7 @@ class EngineProvider : ContentProvider() {
                             ContainerSessions.openArchive(ctx, uri, name, ContainerFormat.valueOf(b.getString(K_FORMAT)!!), password)
                     }
                     out.putString(K_RESULT, R_OK)
+                    out.putString(K_ID, session.id)
                 } catch (e: IllegalArgumentException) {
                     out.putString(K_RESULT, R_WRONG)
                 } catch (e: ContainerSessions.AlreadyOpenException) {
@@ -84,7 +88,7 @@ class EngineProvider : ContentProvider() {
                 } catch (e: Exception) {
                     out.putString(K_RESULT, R_FAILED); out.putString(K_MESSAGE, e.message ?: e.javaClass.simpleName)
                 } finally {
-                    password.fill('\u0000')
+                    password.fill('\u0000'); hiddenPassword?.fill('\u0000')
                     SessionService.opening = false
                     // Lets the service stop if this open failed and nothing else is open.
                     runCatching { SessionService.start(ctx) }
@@ -118,6 +122,22 @@ class EngineProvider : ContentProvider() {
         return out
     }
 
+    /** The VeraCrypt options the form sent; [hiddenPassword] is the caller's to clear. */
+    private fun veraCryptOptions(b: Bundle, hiddenPassword: CharArray?): ContainerSessions.VeraCryptOptions {
+        fun cipher(k: String) = b.getString(k)?.let { app.fayaz.otgmaster.veracrypt.VeraCryptCipher.valueOf(it) } ?: app.fayaz.otgmaster.veracrypt.VeraCryptCipher.AES
+        fun hash(k: String) = b.getString(k)?.let { app.fayaz.otgmaster.veracrypt.VeraCryptHash.valueOf(it) } ?: app.fayaz.otgmaster.veracrypt.VeraCryptHash.SHA512
+        fun uris(k: String) = b.getStringArrayList(k).orEmpty().map(Uri::parse)
+        return ContainerSessions.VeraCryptOptions(
+            cipher = cipher(K_CIPHER), hash = hash(K_HASH), keyfiles = uris(K_KEYFILES),
+            useBackupHeader = b.getBoolean(K_BACKUP_HEADER),
+            protectHidden = hiddenPassword?.let {
+                app.fayaz.otgmaster.veracrypt.HiddenVolumeCredentials(it,
+                    if (b.containsKey(K_HIDDEN_PIM)) b.getInt(K_HIDDEN_PIM) else null,
+                    uris(K_HIDDEN_KEYFILES), cipher(K_HIDDEN_CIPHER), hash(K_HIDDEN_HASH))
+            },
+        )
+    }
+
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
     override fun getType(uri: Uri): String? = null
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
@@ -130,6 +150,9 @@ class EngineProvider : ContentProvider() {
         const val M_STATE = "state"; const val M_DETECT = "detect"; const val M_OPEN = "open"
         const val M_LOCK = "lock"; const val M_LOCK_ALL = "lockAll"; const val M_SET_IDLE = "setIdle"; const val M_CLEAR_LOGS = "clearLogs"
         const val M_SLICES = "slices"; const val K_SLICES = "slices"; const val K_SLICE = "slice"
+        const val K_HIDDEN_ID = "hiddenId"; const val K_CIPHER = "cipher"; const val K_HASH = "hash"; const val K_KEYFILES = "keyfiles"
+        const val K_BACKUP_HEADER = "backupHeader"; const val K_HIDDEN_PASSWORD = "hiddenPassword"; const val K_HIDDEN_PIM = "hiddenPim"
+        const val K_HIDDEN_KEYFILES = "hiddenKeyfiles"; const val K_HIDDEN_CIPHER = "hiddenCipher"; const val K_HIDDEN_HASH = "hiddenHash"
         const val K_OPEN = "open"; const val K_LOGS = "logs"; const val K_IDLE = "idle"; const val K_FORMAT = "format"
         const val K_ID = "id"; const val K_WRITABLE = "writable"; const val K_NAME = "name"; const val K_PASSWORD = "password"; const val K_PIM = "pim"
         const val K_RESULT = "result"; const val K_MESSAGE = "message"

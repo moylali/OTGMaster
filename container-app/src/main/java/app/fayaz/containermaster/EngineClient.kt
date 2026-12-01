@@ -22,7 +22,8 @@ class EngineClient(context: Context) {
     data class OpenContainer(val id: String, val name: String, val format: String, val fileSystem: String, val readOnly: Boolean = true)
     data class State(val open: List<OpenContainer>, val logs: List<String>, val idleMinutes: Int)
     sealed class OpenResult {
-        object Ok : OpenResult(); object WrongPassword : OpenResult(); object AlreadyOpen : OpenResult()
+        /** Opened; [id] is the container's, the hidden volume's when that is what opened. */
+        data class Ok(val id: String?) : OpenResult(); object WrongPassword : OpenResult(); object AlreadyOpen : OpenResult()
         data class Failed(val message: String) : OpenResult()
     }
 
@@ -49,33 +50,57 @@ class EngineClient(context: Context) {
     }
 
     /** A picked file's format and, for one with a password, the ID its saved password is under. */
-    data class Detected(val format: ContainerFormat, val passwordId: String?, val problem: String? = null)
+    data class Detected(val format: ContainerFormat, val passwordId: String?, val problem: String? = null, val hiddenPasswordId: String? = null)
 
     /** A file's or a picked folder's format; for a folder that is no repository, [Detected.problem] says why. */
     fun detect(uri: Uri, name: String): Detected {
         val b = call(EngineProvider.M_DETECT, uri.toString(), Bundle().apply { putString(EngineProvider.K_NAME, name) })
         return Detected(ContainerFormat.valueOf(b.getString(EngineProvider.K_FORMAT) ?: "VERACRYPT"), b.getString(EngineProvider.K_ID),
-            b.getString(EngineProvider.K_MESSAGE).takeIf { b.getString(EngineProvider.K_FORMAT) == null })
+            b.getString(EngineProvider.K_MESSAGE).takeIf { b.getString(EngineProvider.K_FORMAT) == null },
+            b.getString(EngineProvider.K_HIDDEN_ID))
     }
+
+    /**
+     * VeraCrypt's options beyond the password and PIM, as OTG Master's form has them. Cipher and
+     * hash are VeraCryptCipher and VeraCryptHash names. [hiddenPassword], when set, protects the
+     * hidden volume while the outer one is open for writing; open() clears it.
+     */
+    data class VeraCryptForm(
+        val cipher: String = "AES", val hash: String = "SHA512", val keyfiles: List<Uri> = emptyList(),
+        val backupHeader: Boolean = false,
+        val hiddenPassword: CharArray? = null, val hiddenPim: Int? = null, val hiddenKeyfiles: List<Uri> = emptyList(),
+        val hiddenCipher: String = "AES", val hiddenHash: String = "SHA512",
+    )
 
     /** Opens [uri] as [format], for writing if [writable] (VeraCrypt and LUKS); [password] is cleared here once sent, and by the engine after use. */
     fun open(format: ContainerFormat, uri: Uri, name: String, password: CharArray = CharArray(0), pim: Int? = null,
-             writable: Boolean = false): OpenResult {
+             writable: Boolean = false, veraCrypt: VeraCryptForm? = null): OpenResult {
         val extras = Bundle().apply {
             putString(EngineProvider.K_FORMAT, format.name); putString(EngineProvider.K_NAME, name)
             putBoolean(EngineProvider.K_WRITABLE, writable)
             putCharArray(EngineProvider.K_PASSWORD, password); pim?.let { putInt(EngineProvider.K_PIM, it) }
+            veraCrypt?.let { v ->
+                putString(EngineProvider.K_CIPHER, v.cipher); putString(EngineProvider.K_HASH, v.hash)
+                putStringArrayList(EngineProvider.K_KEYFILES, ArrayList(v.keyfiles.map { it.toString() }))
+                putBoolean(EngineProvider.K_BACKUP_HEADER, v.backupHeader)
+                v.hiddenPassword?.let { hp ->
+                    putCharArray(EngineProvider.K_HIDDEN_PASSWORD, hp); v.hiddenPim?.let { putInt(EngineProvider.K_HIDDEN_PIM, it) }
+                    putStringArrayList(EngineProvider.K_HIDDEN_KEYFILES, ArrayList(v.hiddenKeyfiles.map { it.toString() }))
+                    putString(EngineProvider.K_HIDDEN_CIPHER, v.hiddenCipher); putString(EngineProvider.K_HIDDEN_HASH, v.hiddenHash)
+                }
+            }
         }
         try {
             val b = call(EngineProvider.M_OPEN, uri.toString(), extras)
             return when (b.getString(EngineProvider.K_RESULT)) {
-                EngineProvider.R_OK -> OpenResult.Ok
+                EngineProvider.R_OK -> OpenResult.Ok(b.getString(EngineProvider.K_ID))
                 EngineProvider.R_WRONG -> OpenResult.WrongPassword
                 EngineProvider.R_ALREADY -> OpenResult.AlreadyOpen
                 else -> OpenResult.Failed(b.getString(EngineProvider.K_MESSAGE) ?: "unknown error")
             }
         } finally {
             password.fill('\u0000'); extras.getCharArray(EngineProvider.K_PASSWORD)?.fill('\u0000')
+            veraCrypt?.hiddenPassword?.fill('\u0000'); extras.getCharArray(EngineProvider.K_HIDDEN_PASSWORD)?.fill('\u0000')
         }
     }
 
@@ -99,7 +124,7 @@ class EngineClient(context: Context) {
             putInt(EngineProvider.K_SLICE, number)
         })
         return when (b.getString(EngineProvider.K_RESULT)) {
-            EngineProvider.R_OK -> OpenResult.Ok
+            EngineProvider.R_OK -> OpenResult.Ok(b.getString(EngineProvider.K_ID))
             EngineProvider.R_ALREADY -> OpenResult.AlreadyOpen
             EngineProvider.R_WRONG -> OpenResult.WrongPassword
             else -> OpenResult.Failed(b.getString(EngineProvider.K_MESSAGE) ?: "unknown error")

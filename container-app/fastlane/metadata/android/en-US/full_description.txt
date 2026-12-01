@@ -1,7 +1,7 @@
 Container Master opens container files that are stored on your phone, so you can use the files inside them in your other apps.
 
 <b>What it opens</b>
-• VeraCrypt volumes made with VeraCrypt's defaults, AES and SHA-512, with or without a PIM
+• VeraCrypt volumes: AES, Serpent, Twofish and their cascades, SHA-512 or Argon2, with a PIM, keyfiles or both, hidden volumes, protection of a hidden volume while its outer volume is written to, and the backup header
 • LUKS1 and LUKS2 volumes with AES-XTS, including LUKS2 with Argon2id
 • ZIP archives, stored or compressed, with no password
 • ISO 9660 disc images, with Joliet names, with no password

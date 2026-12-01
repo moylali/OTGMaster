@@ -159,7 +159,9 @@ private val NO_PASSWORD = setOf(ContainerFormat.ZIP, ContainerFormat.ISO, Contai
 
 private fun Modifier.desc(d: String) = this.semantics { contentDescription = d }.testTag(d)
 
-private data class Picked(val uri: Uri, val name: String, val format: ContainerFormat, val passwordId: String?)
+private data class Picked(val uri: Uri, val name: String, val format: ContainerFormat, val passwordId: String?,
+                          /** A VeraCrypt file's hidden volume opens under its own ID. */
+                          val hiddenPasswordId: String? = null)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -181,6 +183,8 @@ private fun Screen(theme: String, incoming: Uri?, onIncomingTaken: () -> Unit, o
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var pim by remember { mutableStateOf("") }
+    // VeraCrypt's options beyond password and PIM, as OTG Master's form has them.
+    var vc by remember { mutableStateOf(VcFormState()) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var showOpen by remember { mutableStateOf(false) }
@@ -200,7 +204,7 @@ private fun Screen(theme: String, incoming: Uri?, onIncomingTaken: () -> Unit, o
         scope.launch {
             message = withContext(Dispatchers.IO) {
                 when (val r = engine.open(p.format, p.uri, p.name)) {
-                    EngineClient.OpenResult.Ok -> null
+                    is EngineClient.OpenResult.Ok -> null
                     EngineClient.OpenResult.AlreadyOpen -> already
                     EngineClient.OpenResult.WrongPassword -> failed.replace("%s", "wrong password")
                     is EngineClient.OpenResult.Failed -> failed.replace("%s", r.message)
@@ -215,6 +219,9 @@ private fun Screen(theme: String, incoming: Uri?, onIncomingTaken: () -> Unit, o
     // the saved password if there is one; a file handed over that needs no password opens at once.
     fun take(uri: Uri, handedOver: Boolean) {
             message = null
+            // Options belong to one volume: keyfiles or protection set for the last file must
+            // not carry over to the next one.
+            vc = VcFormState()
             scope.launch {
                 picked = withContext(Dispatchers.IO) {
                     // A picked folder's name is on its document, not on the tree URI.
@@ -223,22 +230,28 @@ private fun Screen(theme: String, incoming: Uri?, onIncomingTaken: () -> Unit, o
                     val name = runCatching { context.contentResolver.query(nameUri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                         ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } }.getOrNull() ?: uri.lastPathSegment ?: "container"
                     val d = runCatching { engine.detect(uri, name) }.getOrDefault(EngineClient.Detected(ContainerFormat.VERACRYPT, null))
-                    if (d.problem != null) { message = d.problem; null } else Picked(uri, name, d.format, d.passwordId)
+                    if (d.problem != null) { message = d.problem; null } else Picked(uri, name, d.format, d.passwordId, d.hiddenPasswordId)
                 }
                 // A saved password for this container: the phone's lock, then open it with that.
                 val p = picked
-                if (p?.passwordId != null && remember && withContext(Dispatchers.IO) { saved.has(p.passwordId) }) {
+                // The outer volume's ID, or the hidden volume's: a password saved for either opens it.
+                val savedId = if (p == null || !remember) null else withContext(Dispatchers.IO) {
+                    listOfNotNull(p.passwordId, p.hiddenPasswordId).firstOrNull { saved.has(it) }
+                }
+                if (p != null && savedId != null) {
                     (context as? FragmentActivity)?.askPhoneLock(context.getString(R.string.saved_prompt_title), p.name) {
                         busy = true; message = null
                         SessionService.start(context)
                         scope.launch {
                             message = withContext(Dispatchers.IO) {
-                                val s = runCatching { saved.load(p.passwordId) }.getOrNull()
+                                val s = runCatching { saved.load(savedId) }.getOrNull()
                                     ?: return@withContext savedUnreadable
-                                when (val r = engine.open(p.format, p.uri, p.name, s.password, s.pim, writable = !readOnly)) {
-                                    EngineClient.OpenResult.Ok -> null
+                                val vc = if (p.format != ContainerFormat.VERACRYPT) null else EngineClient.VeraCryptForm(
+                                    cipher = s.cipher ?: "AES", hash = s.hash ?: "SHA512", keyfiles = s.keyfiles.map(Uri::parse))
+                                when (val r = engine.open(p.format, p.uri, p.name, s.password, s.pim, writable = !readOnly, veraCrypt = vc)) {
+                                    is EngineClient.OpenResult.Ok -> null
                                     // The container's password was changed since: the saved one only fails now.
-                                    EngineClient.OpenResult.WrongPassword -> { saved.forget(p.passwordId); savedWrong }
+                                    EngineClient.OpenResult.WrongPassword -> { saved.forget(savedId); savedWrong }
                                     EngineClient.OpenResult.AlreadyOpen -> already
                                     is EngineClient.OpenResult.Failed -> failed.replace("%s", r.message)
                                 }
@@ -258,6 +271,17 @@ private fun Screen(theme: String, incoming: Uri?, onIncomingTaken: () -> Unit, o
             runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             take(uri, handedOver = false)
         }
+    }
+    // Keyfiles: the grant is kept, so a saved password's keyfiles still read on a later unlock.
+    fun keep(uris: List<Uri>) = uris.onEach { u ->
+        runCatching { context.contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+    }.map { u -> u to (runCatching { context.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } }.getOrNull() ?: u.lastPathSegment ?: "keyfile") }
+    val pickKeyfiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        vc = vc.copy(keyfiles = vc.keyfiles + keep(uris))
+    }
+    val pickHiddenKeyfiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        vc = vc.copy(hiddenKeyfiles = vc.hiddenKeyfiles + keep(uris))
     }
     val chooseFolder = stringResource(R.string.choose_backup_folder)
     // One button for everything. A file chosen inside a backup folder gives access to that file
@@ -362,6 +386,9 @@ private fun Screen(theme: String, incoming: Uri?, onIncomingTaken: () -> Unit, o
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true, modifier = Modifier.fillMaxWidth().desc("pim"),
                     )
+                    if (!isLuks) VeraCryptOptionsSection(vc, readOnly, onChange = { vc = it },
+                        onAddKeyfiles = { pickKeyfiles.launch(arrayOf("*/*")) },
+                        onAddHiddenKeyfiles = { pickHiddenKeyfiles.launch(arrayOf("*/*")) })
                     val wrong = stringResource(R.string.wrong_password)
                     val pimInvalid = stringResource(R.string.pim_invalid)
                     val notSaved = stringResource(R.string.saved_password_no_lock)
@@ -372,19 +399,28 @@ private fun Screen(theme: String, incoming: Uri?, onIncomingTaken: () -> Unit, o
                             val p = picked ?: return@Button
                             val pimValue = if (pim.isEmpty()) null else pim.toIntOrNull()
                             if (pim.isNotEmpty() && pimValue == null) { message = pimInvalid; return@Button }
+                            val hiddenPimValue = if (vc.hiddenPim.isEmpty()) null else vc.hiddenPim.toIntOrNull()
+                            if (vc.protectHidden && vc.hiddenPim.isNotEmpty() && hiddenPimValue == null) { message = pimInvalid; return@Button }
                             val chars = password.toCharArray()
                             // Kept for saving: open() clears what it sends.
                             val toSave = if (remember && p.passwordId != null) password.toCharArray() else null
+                            val form = if (p.format != ContainerFormat.VERACRYPT) null else EngineClient.VeraCryptForm(
+                                cipher = vc.cipher, hash = vc.hash, keyfiles = vc.keyfiles.map { it.first }, backupHeader = vc.backupHeader,
+                                hiddenPassword = if (vc.protectHidden && !readOnly) vc.hiddenPassword.toCharArray() else null,
+                                hiddenPim = hiddenPimValue, hiddenKeyfiles = vc.hiddenKeyfiles.map { it.first },
+                                hiddenCipher = vc.hiddenCipher, hiddenHash = vc.hiddenHash)
                             busy = true; message = null
                             // Started from the visible screen, before the key derivation (F4).
                             SessionService.start(context)
                             scope.launch {
                                 message = withContext(Dispatchers.IO) {
                                     try {
-                                        when (val r = engine.open(p.format, p.uri, p.name, chars, pimValue, writable = !readOnly)) {
-                                            EngineClient.OpenResult.Ok ->
-                                                // Saved only once it has opened, so a typo is never kept.
-                                                if (toSave != null && !saved.save(p.passwordId!!, toSave, pimValue)) notSaved else null
+                                        when (val r = engine.open(p.format, p.uri, p.name, chars, pimValue, writable = !readOnly, veraCrypt = form)) {
+                                            is EngineClient.OpenResult.Ok ->
+                                                // Saved only once it has opened, so a typo is never kept; under the ID of
+                                                // what opened, the hidden volume's when its password was typed.
+                                                if (toSave != null && !saved.save(r.id ?: p.passwordId!!, toSave, pimValue,
+                                                        form?.cipher, form?.hash, form?.keyfiles.orEmpty().map { it.toString() })) notSaved else null
                                             EngineClient.OpenResult.WrongPassword -> wrong
                                             EngineClient.OpenResult.AlreadyOpen -> already
                                             is EngineClient.OpenResult.Failed -> failed.replace("%s", r.message)
@@ -394,7 +430,7 @@ private fun Screen(theme: String, incoming: Uri?, onIncomingTaken: () -> Unit, o
                                     }
                                 }
                                 busy = false
-                                if (message == null || message == notSaved) { password = ""; pim = ""; picked = null; showOpen = true }
+                                if (message == null || message == notSaved) { password = ""; pim = ""; vc = VcFormState(); picked = null; showOpen = true }
                             }
                         },
                     ) { Text(stringResource(if (busy) R.string.unlocking else if (optionalPassword) R.string.open_archive else R.string.unlock)) }
@@ -426,7 +462,7 @@ private fun Screen(theme: String, incoming: Uri?, onIncomingTaken: () -> Unit, o
                                         scope.launch {
                                             message = withContext(Dispatchers.IO) {
                                                 when (val r = engine.openSlice(p.uri, p.name, sl.number)) {
-                                                    EngineClient.OpenResult.Ok -> null
+                                                    is EngineClient.OpenResult.Ok -> null
                                                     EngineClient.OpenResult.AlreadyOpen -> already
                                                     EngineClient.OpenResult.WrongPassword -> failed.replace("%s", "wrong password")
                                                     is EngineClient.OpenResult.Failed -> failed.replace("%s", r.message)
@@ -579,6 +615,104 @@ private fun SettingsDialogRow(id: String, title: String, summary: String, conten
                 TextButton(onClick = { open = false }, modifier = Modifier.desc("settings_dialog_close")) { Text(stringResource(R.string.close)) }
             },
         )
+    }
+}
+
+/** The VeraCrypt form's options, held by the screen; keyfiles with their display names. */
+private data class VcFormState(
+    val open: Boolean = false,
+    val cipher: String = "AES", val hash: String = "SHA512",
+    val keyfiles: List<Pair<Uri, String>> = emptyList(),
+    val backupHeader: Boolean = false,
+    val protectHidden: Boolean = false, val hiddenPassword: String = "", val hiddenPim: String = "",
+    val hiddenKeyfiles: List<Pair<Uri, String>> = emptyList(), val hiddenCipher: String = "AES", val hiddenHash: String = "SHA512",
+)
+
+private val CIPHERS = app.fayaz.otgmaster.veracrypt.VeraCryptCipher.entries.filter { it.isSupported }.map { it.name to it.displayName }
+private val HASHES = app.fayaz.otgmaster.veracrypt.VeraCryptHash.entries.filter { it.isSupported }.map { it.name to it.displayName }
+
+/**
+ * VeraCrypt's options, as OTG Master's form has them: encryption and hash (VeraCrypt's form asks
+ * for them too; the defaults are its own, AES and SHA-512), keyfiles, the backup header, and, for
+ * a container opened for writing, protection of its hidden volume. Folded away until asked for.
+ */
+@Composable
+private fun VeraCryptOptionsSection(s: VcFormState, readOnly: Boolean, onChange: (VcFormState) -> Unit,
+                                    onAddKeyfiles: () -> Unit, onAddHiddenKeyfiles: () -> Unit) {
+    TextButton(onClick = { onChange(s.copy(open = !s.open)) }, modifier = Modifier.desc("vc_options")) {
+        Text(stringResource(if (s.open) R.string.vc_fewer_options else R.string.vc_more_options))
+    }
+    if (!s.open) return
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Choice(stringResource(R.string.vc_encryption), "vc_cipher", CIPHERS, s.cipher) { onChange(s.copy(cipher = it)) }
+        Choice(stringResource(R.string.vc_hash), "vc_hash", HASHES, s.hash) { onChange(s.copy(hash = it)) }
+        Keyfiles(s.keyfiles, "keyfiles", onAddKeyfiles) { onChange(s.copy(keyfiles = emptyList())) }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.vc_backup_header), Modifier.weight(1f))
+            Switch(checked = s.backupHeader, onCheckedChange = { onChange(s.copy(backupHeader = it)) }, modifier = Modifier.desc("backup_header"))
+        }
+        // Protection guards writes, so it is offered only with Read-only mode off.
+        if (!readOnly) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.vc_protect_hidden), Modifier.weight(1f))
+                Switch(checked = s.protectHidden, onCheckedChange = { onChange(s.copy(protectHidden = it)) }, modifier = Modifier.desc("protect_hidden"))
+            }
+            if (s.protectHidden) {
+                Text(stringResource(R.string.vc_protect_hidden_description), style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(value = s.hiddenPassword, onValueChange = { onChange(s.copy(hiddenPassword = it)) },
+                    label = { Text(stringResource(R.string.vc_hidden_password)) }, visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), singleLine = true,
+                    modifier = Modifier.fillMaxWidth().desc("hidden_password"))
+                OutlinedTextField(value = s.hiddenPim, onValueChange = { onChange(s.copy(hiddenPim = it.filter(Char::isDigit))) },
+                    label = { Text(stringResource(R.string.vc_hidden_pim)) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true, modifier = Modifier.fillMaxWidth().desc("hidden_pim"))
+                Choice(stringResource(R.string.vc_hidden_encryption), "hidden_cipher", CIPHERS, s.hiddenCipher) { onChange(s.copy(hiddenCipher = it)) }
+                Choice(stringResource(R.string.vc_hidden_hash), "hidden_hash", HASHES, s.hiddenHash) { onChange(s.copy(hiddenHash = it)) }
+                Keyfiles(s.hiddenKeyfiles, "hidden_keyfiles", onAddHiddenKeyfiles) { onChange(s.copy(hiddenKeyfiles = emptyList())) }
+            }
+        }
+    }
+}
+
+/**
+ * A setting with a few values: a button showing the current one, opening a dialog with one radio
+ * row per value. A dialog rather than a dropdown, so every value is in view (8 encryptions).
+ */
+@Composable
+private fun Choice(label: String, desc: String, options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth().desc(desc)) {
+        Text("$label: ${options.firstOrNull { it.first == selected }?.second ?: selected}", Modifier.weight(1f))
+    }
+    if (open) AlertDialog(
+        onDismissRequest = { open = false },
+        modifier = Modifier.semantics { contentDescription = "${desc}_dialog"; testTagsAsResourceId = true },
+        title = { Text(label) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                for ((value, text) in options) {
+                    Row(Modifier.fillMaxWidth().clickable { onSelect(value); open = false }.desc("${desc}_$value"),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = value == selected, onClick = { onSelect(value); open = false })
+                        Text(text)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { open = false }) { Text(stringResource(R.string.close)) } },
+    )
+}
+
+/** The keyfiles chosen so far, in order, with Add and Clear. */
+@Composable
+private fun Keyfiles(files: List<Pair<Uri, String>>, desc: String, onAdd: () -> Unit, onClear: () -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(if (files.isEmpty()) stringResource(R.string.vc_no_keyfiles) else stringResource(R.string.vc_keyfiles, files.joinToString(", ") { it.second }),
+            style = MaterialTheme.typography.bodySmall, modifier = Modifier.desc("${desc}_list"))
+        Row {
+            TextButton(onClick = onAdd, modifier = Modifier.desc("add_$desc")) { Text(stringResource(R.string.vc_add_keyfiles)) }
+            if (files.isNotEmpty()) TextButton(onClick = onClear, modifier = Modifier.desc("clear_$desc")) { Text(stringResource(R.string.vc_clear_keyfiles)) }
+        }
     }
 }
 
