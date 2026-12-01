@@ -656,6 +656,21 @@ case_screen_settings() {
   tap 'content-desc="close_settings"'
 }
 
+# The MIME type Android's own map gives each extension Container Master opens (MediaStore on
+# Android 16), and the ones file managers use for the same files: Open with must list the app for each.
+case_open_with_types() {
+  local m n=0
+  for m in application/octet-stream application/zip application/x-iso9660-image application/x-tar application/gzip \
+           application/x-gtar-compressed application/x-7z-compressed application/x-apple-diskimage \
+           application/x-zip-compressed application/x-cd-image application/x-iso-image application/x-gtar application/x-raw-disk-image; do
+    adb -s "$S" shell cmd package query-activities --brief -a android.intent.action.VIEW \
+      -d content://com.android.externalstorage.documents/document/x -t $m 2>/dev/null | grep -q "$CM/" \
+      || { fail "Open with does not list Container Master for $m"; return 1; }
+    n=$((n + 1))
+  done
+  echo "  $n types resolve to Container Master"
+}
+
 case_open_with_zip() {
   view_file cm-zip.hc application/zip || { fail "saf-probe could not hand the ZIP over"; return 1; }
   # A ZIP needs no password, so Open with mounts it at once and shows Mounted containers.
@@ -718,6 +733,7 @@ run_case aescrypt_v3 "AES Crypt version 3: aescrypt.com's own file (aescrypt_cli
 run_case ui_killed "Milestone 2b: the screen's process (:ui) is killed while another app holds a descriptor on an open ZIP; the engine process lives on, the held read and a fresh read return the right bytes, and the relaunched screen lists the container." case_ui_killed
 run_case zip_and_veracrypt "A ZIP and a VeraCrypt container open together; the same flower.jpg reads from both through the same provider code, while a descriptor held on the ZIP's streamed entry seeks to 1 MiB." case_zip_and_veracrypt
 run_case screen_settings "The main screen has one Choose a file button under the title; the panel is called Mounted containers; Settings is one row per setting as in OTG Master (theme, idle lock, lock on screen off, read-only, remember passwords, Report issue, version with this build's commit, support), and each row's dialog holds its controls." case_screen_settings
+run_case open_with_types "Open with lists Container Master for every MIME type its files arrive as: octet-stream (VeraCrypt, LUKS, AES Crypt, raw images), ZIP, ISO, TAR, gzip, .tgz (x-gtar-compressed), 7z and DMG, and the other names file managers use, as Android's own resolver answers." case_open_with_types
 run_case open_with_zip "Open with: a ZIP handed over by another app (saf-probe, ACTION_VIEW, a read grant) mounts at once, Mounted containers opens, and flower.jpg reads by SHA-256." case_open_with_zip
 run_case open_with_veracrypt "Open with: a VeraCrypt file handed over as octet-stream lands on the form, and its password unlocks it under its usual ID." case_open_with_veracrypt
 run_case remember_password "Remember passwords on, with a PIN set: the password is saved after an unlock; picking the same file again asks for the PIN and opens it. Emulator only." case_remember_password
