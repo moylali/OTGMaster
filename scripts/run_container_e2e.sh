@@ -299,8 +299,8 @@ case_logs_report() {
 }
 
 set_idle() { # set_idle <minutes>: Settings, Lock after no use for
-  cm_front; tap 'content-desc="settings"'; sleep 1; tap "content-desc=\"idle_$1\"" || { tap 'content-desc="close_settings"'; return 1; }
-  sleep 1; tap 'content-desc="close_settings"'; sleep 1; }
+  setting_open idle || return 1; tap "content-desc=\"idle_$1\"" || { setting_close; return 1; }
+  sleep 1; setting_close; }
 
 case_idle_lock() {
   set_idle 1 || { fail "no 1-minute idle choice"; return 1; }
@@ -499,7 +499,7 @@ case_open_with_targz() {
 }
 
 case_restic_read() {
-  cm_front; pick_folder cm-restic || { fail "could not pick the cm-restic folder"; return 1; }
+  cm_front; pick_folder cm-restic config || { fail "could not pick the cm-restic folder"; return 1; }
   dump | grep -q 'restic repository' || { fail "not recognised as a restic repository"; return 1; }
   local out; out=$(unlock not-the-password); [[ "$out" == message:* ]] || { fail "a wrong password was not refused: $out"; return 1; }
   out=$(unlock password123); [[ "$out" == opened\ * ]] || { fail "open: $out"; return 1; }
@@ -524,7 +524,7 @@ case_dmg_read() {
 }
 
 case_sparsebundle_read() {
-  cm_front; pick_folder cm-sparse.sparsebundle || { fail "could not pick the sparse bundle folder"; return 1; }
+  cm_front; pick_folder cm-sparse.sparsebundle Info.plist || { fail "could not pick the sparse bundle folder"; return 1; }
   dump | grep -q 'macOS sparse bundle' || { fail "not recognised as a sparse bundle"; return 1; }
   local out; out=$(unlock ""); [[ "$out" == opened\ * ]] || { fail "open: $out"; return 1; }
   local id=${out#opened }
@@ -636,17 +636,23 @@ case_mac_samples() {
 case_screen_settings() {
   cm_front
   local X; X=$(dump)
-  echo "$X" | grep -q 'content-desc="choose_file"' || { fail "no Choose a container file"; return 1; }
+  echo "$X" | grep -q 'content-desc="choose_file"' || { fail "no Choose a file"; return 1; }
+  echo "$X" | grep -q 'content-desc="choose_folder"' && { fail "a second button for backup folders"; return 1; }
   echo "$X" | grep -q 'Its files then show up' && { fail "the intro text is still under the title"; return 1; }
   panel_open; on_screen 'text="Mounted containers"' || { fail "the panel is not called Mounted containers"; panel_close; return 1; }; panel_close
   tap 'content-desc="settings"' || { fail "no Settings"; return 1; }; sleep 1; X=$(dump)
-  # Top to bottom: a row is looked for after the ones above it, scrolling down when needed.
-  local d; for d in idle_15 lock_on_screen_off read_only_mode remember_passwords forget_passwords settings_report_issue donate_kofi version; do
-    echo "$X" | grep -q "content-desc=\"$d\"" || { swipe_up; sleep 1; X=$(dump); }
-    echo "$X" | grep -q "content-desc=\"$d\"" || { fail "Settings has no $d"; tap 'content-desc="close_settings"'; return 1; }
+  # One row per setting, as in OTG Master; scrolled down to when needed.
+  local d; for d in theme idle screen_off read_only remember report_issue version donate; do
+    echo "$X" | grep -q "content-desc=\"settings_row_$d\"" || { swipe_up; sleep 1; X=$(dump); }
+    echo "$X" | grep -q "content-desc=\"settings_row_$d\"" || { fail "Settings has no $d row"; tap 'content-desc="close_settings"'; return 1; }
   done
-  echo "$X" | grep -q 'content-desc="donate_support_link"' || { fail "Settings has no support link"; tap 'content-desc="close_settings"'; return 1; }
   echo "$X" | grep -q "text=\"Version [^\"]*$APK_COMMIT\"" || { fail "the version row does not name $APK_COMMIT"; tap 'content-desc="close_settings"'; return 1; }
+  # Each row opens its dialog: the controls are in there.
+  for d in "remember:remember_passwords forget_passwords" "donate:donate_kofi donate_support_link" "idle:idle_15 idle_0" "read_only:read_only_mode" "screen_off:lock_on_screen_off"; do
+    tap "content-desc=\"settings_row_${d%%:*}\"" || { fail "could not open ${d%%:*}"; tap 'content-desc="close_settings"'; return 1; }; sleep 1; X=$(dump)
+    local c; for c in ${d#*:}; do echo "$X" | grep -q "content-desc=\"$c\"" || { fail "the ${d%%:*} dialog has no $c"; tap 'content-desc="settings_dialog_close"'; tap 'content-desc="close_settings"'; return 1; }; done
+    tap 'content-desc="settings_dialog_close"'; sleep 1
+  done
   tap 'content-desc="close_settings"'
 }
 
@@ -679,9 +685,9 @@ case_remember_password() {
   return $rc
 }
 remember_inner() {
-  cm_front; tap 'content-desc="settings"'; sleep 1
+  setting_open remember
   dump | grep -oE '<node[^>]*content-desc="remember_passwords"[^>]*' | grep -q 'checked="true"' || tap 'content-desc="remember_passwords"'; sleep 1
-  tap 'content-desc="close_settings"'; sleep 1
+  setting_close
   pick cm-ext4.hc || { fail "could not pick"; return 1; }
   local out; out=$(unlock password123 1); [ "$out" = "opened $ID_EXT4" ] || { fail "first unlock: $out"; return 1; }
   lock_all
@@ -691,8 +697,8 @@ remember_inner() {
   adb -s "$S" shell input text 1234; adb -s "$S" shell input keyevent KEYCODE_ENTER
   for i in $(seq 1 60); do sleep 1; [ "$(open_ids | tail -1)" = "$ID_EXT4" ] && break; done
   [ "$(open_ids | tail -1)" = "$ID_EXT4" ] || { fail "the saved password did not open it"; return 1; }
-  lock_all; cm_front; tap 'content-desc="settings"'; sleep 1; tap 'content-desc="forget_passwords"'; sleep 1
-  tap 'content-desc="remember_passwords"'; sleep 1; tap 'content-desc="close_settings"'
+  lock_all; setting_open remember; tap 'content-desc="forget_passwords"'; sleep 1
+  tap 'content-desc="remember_passwords"'; sleep 1; setting_close
 }
 
 run_case unlock_read "Pick a VeraCrypt file (ext4 inside), unlock, and read flower.jpg, a name with spaces and an empty file six folders down through saf-probe's grant, by SHA-256; no write, delete or rename offered." case_unlock_read
@@ -711,7 +717,7 @@ run_case aescrypt "An AES Crypt file made by pyAesCrypt: a wrong password refuse
 run_case aescrypt_v3 "AES Crypt version 3: aescrypt.com's own file (aescrypt_cli 4.0.0.0) refuses a wrong password and opens with apples, and hello.txt inside reads by SHA-256; flower.jpg in the same layout, 300,000 PBKDF2 rounds, reads by SHA-256 through saf-probe's grant." case_aescrypt_v3
 run_case ui_killed "Milestone 2b: the screen's process (:ui) is killed while another app holds a descriptor on an open ZIP; the engine process lives on, the held read and a fresh read return the right bytes, and the relaunched screen lists the container." case_ui_killed
 run_case zip_and_veracrypt "A ZIP and a VeraCrypt container open together; the same flower.jpg reads from both through the same provider code, while a descriptor held on the ZIP's streamed entry seeks to 1 MiB." case_zip_and_veracrypt
-run_case screen_settings "The main screen has only the file button under the title; the panel is called Mounted containers; Settings has Remember passwords, Forget saved passwords, Report issue, Support (Ko-fi and the support page), the idle lock and the app version with this build's commit." case_screen_settings
+run_case screen_settings "The main screen has one Choose a file button under the title; the panel is called Mounted containers; Settings is one row per setting as in OTG Master (theme, idle lock, lock on screen off, read-only, remember passwords, Report issue, version with this build's commit, support), and each row's dialog holds its controls." case_screen_settings
 run_case open_with_zip "Open with: a ZIP handed over by another app (saf-probe, ACTION_VIEW, a read grant) mounts at once, Mounted containers opens, and flower.jpg reads by SHA-256." case_open_with_zip
 run_case open_with_veracrypt "Open with: a VeraCrypt file handed over as octet-stream lands on the form, and its password unlocks it under its usual ID." case_open_with_veracrypt
 run_case remember_password "Remember passwords on, with a PIN set: the password is saved after an unlock; picking the same file again asks for the PIN and opens it. Emulator only." case_remember_password
@@ -723,9 +729,9 @@ run_case targz_read "The same for a gzip-compressed TAR; the 20 MiB file is past
 run_case sevenzip_read "The same for a 7z archive made by p7zip (solid LZMA2), opened with no password." case_7z_read
 run_case sevenzip_encrypted "A 7z archive encrypted by p7zip with its file list hidden: a wrong password is refused and nothing opens; the right one opens it and every file reads by SHA-256." case_7z_encrypted
 run_case open_with_targz "Open with: a .tar.gz handed over as application/gzip mounts at once." case_open_with_targz
-run_case restic_read "A restic repository made by desktop restic, picked as a folder: recognised, a wrong password refused, the right one mounts it with its snapshot as a folder, and flower.jpg, a name with spaces and an empty file six folders down read by SHA-256." case_restic_read
+run_case restic_read "A restic repository made by desktop restic, opened by choosing its config file, then its folder in the picker the app opens there: recognised, a wrong password refused, the right one mounts it with its snapshot as a folder, and flower.jpg, a name with spaces and an empty file six folders down read by SHA-256." case_restic_read
 run_case dmg_read "A macOS disk image (UDIF with LZFSE, zlib, raw and bzip2 chunks) of the APFS GPT disk a Mac made: recognised by its trailer, opened with no password, the APFS partition found in the GPT inside, and flower.jpg reads by SHA-256." case_dmg_read
-run_case sparsebundle_read "A macOS sparse bundle (the APFS GPT disk a Mac made, in 1 MiB bands, zero bands absent and some cut short), picked as a folder: recognised, opened with no password, and flower.jpg reads by SHA-256." case_sparsebundle_read
+run_case sparsebundle_read "A macOS sparse bundle (the APFS GPT disk a Mac made, in 1 MiB bands, zero bands absent and some cut short), opened by choosing its Info.plist, then its folder: recognised, opened with no password, and flower.jpg reads by SHA-256." case_sparsebundle_read
 run_case image_two_partitions "A raw disk image with an MBR and two ext4 partitions, the second at an odd sector after a gap: both listed, both open at once under their own IDs, each reads its own files by SHA-256 and not the other's; locking one leaves the other readable; picked again, the first opens under the same ID and its held grant reads again; the image is unchanged." case_image_two_partitions
 run_case image_gpt "A GPT image: the partitions show their GPT names, and the second one opens and reads by SHA-256." case_image_gpt
 run_case image_whole "An ext4 volume written straight to the file, no partition table: one whole-image volume, opened read-only, flower.jpg reads by SHA-256." case_image_whole

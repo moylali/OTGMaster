@@ -38,6 +38,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -136,6 +138,21 @@ class MainActivity : FragmentActivity() {
 }
 
 /** Formats that open without a password: an Open button, and Open with mounts them at once. */
+/**
+ * Files that are part of a backup folder: a restic repository's config (its contents are
+ * encrypted, so only its name tells), and a macOS sparse bundle's Info.plist, Info.bckup and token.
+ */
+private val BACKUP_FOLDER_FILES = setOf("config", "Info.plist", "Info.bckup", "token")
+
+/**
+ * The folder [file] is in, for the folder picker to start at; null when the provider's document
+ * IDs are not paths (the picker then opens where it was last).
+ */
+private fun parentFolder(file: Uri): Uri? = runCatching {
+    val id = DocumentsContract.getDocumentId(file)
+    if ('/' !in id) null else DocumentsContract.buildDocumentUri(file.authority, id.substringBeforeLast('/'))
+}.getOrNull()
+
 private val NO_PASSWORD = setOf(ContainerFormat.ZIP, ContainerFormat.ISO, ContainerFormat.TAR, ContainerFormat.TARGZ)
 
 private fun Modifier.desc(d: String) = this.semantics { contentDescription = d }.testTag(d)
@@ -232,13 +249,25 @@ private fun Screen(theme: String, incoming: Uri?, onIncomingTaken: () -> Unit, o
                 if (handedOver && p != null && p.format in NO_PASSWORD) openWithoutPassword(p)
             }
     }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) take(uri, handedOver = false) }
-    // A backup is a folder (restic): read access kept, so its packs still read after the picker is gone.
+    // A backup is a folder (a restic repository or a sparse bundle): read access kept, so its packs
+    // or bands still read after the picker is gone.
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             take(uri, handedOver = false)
         }
+    }
+    val chooseFolder = stringResource(R.string.choose_backup_folder)
+    // One button for everything. A file chosen inside a backup folder gives access to that file
+    // only, and a backup needs its whole folder, so the folder picker opens next, at that folder.
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val name = runCatching { context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } }.getOrNull()
+        if (name in BACKUP_FOLDER_FILES) {
+            Toast.makeText(context, chooseFolder, Toast.LENGTH_LONG).show()
+            pickFolder.launch(parentFolder(uri))
+        } else take(uri, handedOver = false)
     }
     LaunchedEffect(incoming) { incoming?.let { onIncomingTaken(); take(it, handedOver = true) } }
     LaunchedEffect(picked) {
@@ -275,9 +304,6 @@ private fun Screen(theme: String, incoming: Uri?, onIncomingTaken: () -> Unit, o
             ) {
                 OutlinedButton(onClick = { pick.launch(arrayOf("*/*")) }, enabled = !busy, modifier = Modifier.desc("choose_file")) {
                     Text(stringResource(R.string.choose_file))
-                }
-                OutlinedButton(onClick = { pickFolder.launch(null) }, enabled = !busy, modifier = Modifier.desc("choose_folder")) {
-                    Text(stringResource(R.string.choose_folder))
                 }
                 picked?.let { p ->
                     Card(Modifier.fillMaxWidth()) {
@@ -435,84 +461,131 @@ private fun Screen(theme: String, incoming: Uri?, onIncomingTaken: () -> Unit, o
             }
         }
 
+        // Settings as OTG Master has them: one row per setting with its current value, each
+        // opening a dialog with the rest, so no setting pushes the others down the panel.
         if (showSettings) SidePanel(stringResource(R.string.settings), "close_settings", { showSettings = false }) {
-            Text(stringResource(R.string.theme), style = MaterialTheme.typography.titleMedium)
-            for ((value, label) in listOf("SYSTEM" to R.string.theme_system, "LIGHT" to R.string.theme_light, "DARK" to R.string.theme_dark)) {
-                Row(Modifier.fillMaxWidth().clickable { onTheme(value) }.desc("theme_$value"), verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = theme == value, onClick = { onTheme(value) })
-                    Text(stringResource(label))
+            val on = stringResource(R.string.on); val off = stringResource(R.string.off)
+            val themeLabel = mapOf("SYSTEM" to R.string.theme_system, "LIGHT" to R.string.theme_light, "DARK" to R.string.theme_dark)
+            SettingsDialogRow("theme", stringResource(R.string.theme), stringResource(themeLabel[theme] ?: R.string.theme_system)) {
+                for ((value, label) in themeLabel) {
+                    Row(Modifier.fillMaxWidth().clickable { onTheme(value) }.desc("theme_$value"), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = theme == value, onClick = { onTheme(value) })
+                        Text(stringResource(label))
+                    }
                 }
             }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
             var idle by remember(state.idleMinutes) { mutableStateOf(state.idleMinutes) }
-            Text(stringResource(R.string.idle_lock), style = MaterialTheme.typography.titleMedium)
-            for (m in listOf(1, 5, 15, 30, 60, 0)) {
-                val pickIdle = {
-                    idle = m
-                    scope.launch(Dispatchers.IO) { engine.setIdle(m) }
-                }
-                Row(Modifier.fillMaxWidth().clickable { pickIdle() }.desc("idle_$m"), verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = idle == m, onClick = { pickIdle() })
-                    Text(if (m == 0) stringResource(R.string.idle_never) else pluralStringResource(R.plurals.idle_minutes, m, m))
+            SettingsDialogRow("idle", stringResource(R.string.idle_lock),
+                if (idle == 0) stringResource(R.string.idle_never) else pluralStringResource(R.plurals.idle_minutes, idle, idle)) {
+                for (m in listOf(1, 5, 15, 30, 60, 0)) {
+                    val pickIdle = {
+                        idle = m
+                        scope.launch(Dispatchers.IO) { engine.setIdle(m) }
+                    }
+                    Row(Modifier.fillMaxWidth().clickable { pickIdle() }.desc("idle_$m"), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = idle == m, onClick = { pickIdle() })
+                        Text(if (m == 0) stringResource(R.string.idle_never) else pluralStringResource(R.plurals.idle_minutes, m, m))
+                    }
                 }
             }
             var screenOff by remember { mutableStateOf(prefs.getBoolean(ContainerMasterApp.LOCK_ON_SCREEN_OFF, false)) }
-            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.lock_on_screen_off), Modifier.weight(1f))
-                Switch(checked = screenOff, onCheckedChange = {
-                    screenOff = it; prefs.edit().putBoolean(ContainerMasterApp.LOCK_ON_SCREEN_OFF, it).apply()
-                }, modifier = Modifier.desc("lock_on_screen_off"))
+            SettingsDialogRow("screen_off", stringResource(R.string.lock_on_screen_off), if (screenOff) on else off) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.lock_on_screen_off), Modifier.weight(1f))
+                    Switch(checked = screenOff, onCheckedChange = {
+                        screenOff = it; prefs.edit().putBoolean(ContainerMasterApp.LOCK_ON_SCREEN_OFF, it).apply()
+                    }, modifier = Modifier.desc("lock_on_screen_off"))
+                }
             }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.read_only_mode), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                Switch(checked = readOnly, onCheckedChange = {
-                    readOnly = it; prefs.edit().putBoolean(ContainerMasterApp.READ_ONLY, it).apply()
-                }, modifier = Modifier.desc("read_only_mode"))
+            SettingsDialogRow("read_only", stringResource(R.string.read_only_mode), if (readOnly) on else off) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.read_only_mode), Modifier.weight(1f))
+                    Switch(checked = readOnly, onCheckedChange = {
+                        readOnly = it; prefs.edit().putBoolean(ContainerMasterApp.READ_ONLY, it).apply()
+                    }, modifier = Modifier.desc("read_only_mode"))
+                }
+                Text(stringResource(R.string.read_only_mode_description), style = MaterialTheme.typography.bodySmall)
             }
-            Text(stringResource(R.string.read_only_mode_description), style = MaterialTheme.typography.bodySmall)
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.remember_passwords), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                Switch(checked = remember, onCheckedChange = {
-                    remember = it; prefs.edit().putBoolean(ContainerMasterApp.REMEMBER_PASSWORDS, it).apply()
-                }, modifier = Modifier.desc("remember_passwords"))
+            SettingsDialogRow("remember", stringResource(R.string.remember_passwords), if (remember) on else off) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.remember_passwords), Modifier.weight(1f))
+                    Switch(checked = remember, onCheckedChange = {
+                        remember = it; prefs.edit().putBoolean(ContainerMasterApp.REMEMBER_PASSWORDS, it).apply()
+                    }, modifier = Modifier.desc("remember_passwords"))
+                }
+                Text(stringResource(R.string.remember_passwords_description), style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = {
+                    saved.forgetAll()
+                    Toast.makeText(context, R.string.saved_passwords_forgotten, Toast.LENGTH_SHORT).show()
+                }, modifier = Modifier.desc("forget_passwords")) { Text(stringResource(R.string.forget_passwords)) }
             }
-            Text(stringResource(R.string.remember_passwords_description), style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = {
-                saved.forgetAll()
-                Toast.makeText(context, R.string.saved_passwords_forgotten, Toast.LENGTH_SHORT).show()
-            }, modifier = Modifier.desc("forget_passwords")) { Text(stringResource(R.string.forget_passwords)) }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            TextButton(onClick = { context.startActivity(Intent(context, FeedbackActivity::class.java)) },
-                modifier = Modifier.desc("settings_report_issue")) {
-                Text(stringResource(app.fayaz.otgmaster.common.R.string.feedback_report_issue))
+            SettingsLinkRow("report_issue", stringResource(app.fayaz.otgmaster.common.R.string.feedback_report_issue),
+                stringResource(app.fayaz.otgmaster.common.R.string.feedback_summary)) {
+                context.startActivity(Intent(context, FeedbackActivity::class.java))
             }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            // Support, as in OTG Master's Settings: Ko-fi, and the site's Support section.
+            val versionText = stringResource(R.string.version_label, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, BuildConfig.GIT_COMMIT)
+            SettingsDialogRow("version", stringResource(R.string.app_version), versionText) {
+                Row(Modifier.fillMaxWidth().clickable {
+                    context.getSystemService(ClipboardManager::class.java)
+                        .setPrimaryClip(ClipData.newPlainText(context.getString(R.string.app_version), versionText))
+                }.padding(vertical = 4.dp).desc("version"), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(versionText, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Icon(Icons.Default.ContentCopy, contentDescription = stringResource(R.string.cd_copy_version))
+                }
+            }
             val uriHandler = LocalUriHandler.current
             val donateUrl = stringResource(R.string.donate_url)
-            Text(stringResource(R.string.donate_title), style = MaterialTheme.typography.titleMedium)
-            Text(stringResource(R.string.donate_summary), style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = { uriHandler.openUri(donateUrl) }, modifier = Modifier.desc("donate_kofi")) {
-                Text(stringResource(R.string.donate_kofi))
-            }
             val supportUrl = stringResource(R.string.support_page_url)
-            TextButton(onClick = { uriHandler.openUri(supportUrl) }, modifier = Modifier.desc("donate_support_link")) {
-                Text(stringResource(R.string.support_page))
-            }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            val versionText = stringResource(R.string.version_label, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, BuildConfig.GIT_COMMIT)
-            Text(stringResource(R.string.app_version), style = MaterialTheme.typography.titleMedium)
-            Row(Modifier.fillMaxWidth().clickable {
-                context.getSystemService(ClipboardManager::class.java)
-                    .setPrimaryClip(ClipData.newPlainText(context.getString(R.string.app_version), versionText))
-            }.padding(vertical = 4.dp).desc("version"), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(versionText, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                Icon(Icons.Default.ContentCopy, contentDescription = stringResource(R.string.cd_copy_version))
+            SettingsDialogRow("donate", stringResource(R.string.donate_title), stringResource(R.string.donate_summary)) {
+                Text(stringResource(R.string.donate_summary), style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { uriHandler.openUri(donateUrl) }, modifier = Modifier.desc("donate_kofi")) {
+                    Text(stringResource(R.string.donate_kofi))
+                }
+                TextButton(onClick = { uriHandler.openUri(supportUrl) }, modifier = Modifier.desc("donate_support_link")) {
+                    Text(stringResource(R.string.support_page))
+                }
             }
         }
+    }
+}
+
+/**
+ * One settings entry, as OTG Master's: the setting's name and its current value, and a chevron.
+ * Tapping it opens a dialog with the rest. [id] names the row ("settings_row_<id>") and the dialog
+ * ("settings_dialog_<id>") for tests; Close and tapping outside both come back to the list.
+ */
+@Composable
+private fun SettingsDialogRow(id: String, title: String, summary: String, content: @Composable () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    SettingsLinkRow(id, title, summary) { open = true }
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            // A dialog is its own window: the panel's testTagsAsResourceId does not reach into it.
+            modifier = Modifier.semantics { contentDescription = "settings_dialog_$id"; testTagsAsResourceId = true },
+            title = { Text(title) },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) { content() } },
+            confirmButton = {
+                TextButton(onClick = { open = false }, modifier = Modifier.desc("settings_dialog_close")) { Text(stringResource(R.string.close)) }
+            },
+        )
+    }
+}
+
+/** A settings row that does [onClick] itself: Report issue opens its screen, the others their dialog. */
+@Composable
+private fun SettingsLinkRow(id: String, title: String, summary: String, onClick: () -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().clickable(onClick = onClick).desc("settings_row_$id").padding(vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+        }
+        HorizontalDivider()
     }
 }
 

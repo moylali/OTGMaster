@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Container Master</string>
-    <string name="choose_file">Choose a container file</string>
+    <string name="choose_file">Choose a file</string>
     <string name="chosen_file">File: %1$s</string>
     <string name="password">Password</string>
     <string name="pim">PIM (leave empty for the default)</string>
@@ -72,7 +72,9 @@
     <string name="format_targz">This is a gzip-compressed TAR archive. It opens without a password, read-only.</string>
     <string name="format_7z">This is a 7z archive. Enter its password if it has one. It opens read-only.</string>
     <string name="password_if_any">Password (leave empty if none)</string>
-    <string name="choose_folder">Choose a backup folder</string>
+    <string name="choose_backup_folder">This file is part of a backup folder. Choose the folder to open the backup.</string>
+    <string name="on">On</string>
+    <string name="off">Off</string>
     <string name="format_restic">This is a restic repository. Enter its password. Its snapshots open read-only, one folder each.</string>
     <string name="format_dmg">This is a macOS disk image. It opens read-only. Enter a password only if the APFS volume inside is encrypted.</string>
     <string name="format_image">This is a disk image. Each volume in it opens read-only, as a place of its own in the Files app.</string>

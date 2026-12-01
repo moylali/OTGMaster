@@ -99,38 +99,34 @@ grant_rw() {
   tap_any 'text="Use this folder"' 'text="USE THIS FOLDER"' || return 1; sleep 2
   tap_any 'text="Allow"' 'text="ALLOW"' || return 1; sleep 3
   adb -s "$S" shell cat $F/result-grant.json | grep -oE '"tree": "[^"]*"' | sed -E 's/"tree": "(.*)"/\1/; s#\\/#/#g'; }
+# Settings is a list of rows, each opening a dialog (as in OTG Master).
+# setting_open <id>: Settings, then the row's dialog. setting_close: Close on the dialog, then Settings.
+setting_open() { cm_front; tap 'content-desc="settings"'; sleep 1; tap "content-desc=\"settings_row_$1\"" || return 1; sleep 1; }
+setting_close() { tap 'content-desc="settings_dialog_close"'; sleep 1; tap 'content-desc="close_settings"'; sleep 1; }
 # set_read_only on|off: Settings, Read-only mode.
 set_read_only() {
-  cm_front; tap 'content-desc="settings"'; sleep 1
+  setting_open read_only || return 1
   local on; dump | grep -oE '<node[^>]*content-desc="read_only_mode"[^>]*' | grep -q 'checked="true"' && on=on || on=off
   [ "$on" = "$1" ] || tap 'content-desc="read_only_mode"'; sleep 1
-  tap 'content-desc="close_settings"'; sleep 1; }
-# pick_folder <name>: Choose a backup folder; in the folder picker, go to Downloads, open <name>,
-# use it and allow access.
+  setting_close; }
+# pick_folder <folder> <file>: a backup is opened by choosing a file in it (Choose a file, then
+# Downloads, <folder>, <file>). The app then opens the folder picker at that folder: use it and
+# allow access.
 pick_folder() {
-  tap 'content-desc="choose_folder"' || return 1; sleep 4
-  # The folder picker has no Downloads root; Download is a folder of the phone's storage root,
-  # which the picker opens at or which its roots list names after the phone (or Internal storage).
-  if ! on_screen 'text="Download"'; then
-    tap 'content-desc="Show roots"'; sleep 1
-    local model; model=$(adb -s "$S" shell getprop ro.product.model | tr -d '\r')
-    tap_any "text=\"$model\"" 'text="Internal storage"' || return 1; sleep 2
-  fi
-  # List view: in grid view the Redmi's names are tiles too small to tap. Each step is given 5 s:
-  # the Redmi (2 GB) takes that long to open a folder.
+  tap 'content-desc="choose_file"' || return 1; sleep 4
+  # The file picker reopens wherever it was last (Recent on the Pixel, a drive's folder after
+  # otg_drive): the Downloads root, from the roots list.
+  tap 'content-desc="Show roots"' >/dev/null 2>&1; sleep 1
+  tap_any 'text="Downloads"' 'text="Download"' || return 1; sleep 3
+  # List view: in grid view the Redmi's names are tiles too small to tap. Each step is given time:
+  # the Redmi (2 GB) takes seconds to open a folder, and sometimes ignores a tap.
   tap 'content-desc="List view"' >/dev/null 2>&1 && sleep 2
-  # Into Download: tapped until its fixtures (cm-*) show, since the Redmi sometimes ignores a tap.
-  # A Download row in the bottom quarter sits under the picker's bottom bar (the Redmi's): one
-  # scroll first, then.
-  local y h; y=$(center "$(dump)" 'text="Download"' | cut -d' ' -f2)
-  h=$(adb -s "$S" shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1 | cut -dx -f2)
-  [ -n "$y" ] && [ "$y" -gt $((h * 3 / 4)) ] && { swipe_up; sleep 1; }
-  local n; for n in 1 2 3; do
-    tap_scroll 'text="Download"' || return 1
-    local w; for w in 1 2 3 4; do sleep 2; on_screen 'text="cm-' && break 2; done
+  local n w; for n in 1 2 3; do
+    on_screen "text=\"$2\"" && break
+    tap_scroll "text=\"$1\"" || return 1
+    for w in 1 2 3 4; do sleep 2; on_screen "text=\"$2\"" && break 2; done
   done
-  on_screen 'text="cm-' || return 1
-  tap_scroll "text=\"$1\"" || return 1; sleep 5
+  tap_scroll "text=\"$2\"" || return 1; sleep 5
   tap_any 'text="Use this folder"' 'text="USE THIS FOLDER"' || return 1; sleep 2
   tap_any 'text="Allow"' 'text="ALLOW"' || return 1; sleep 4
   on_screen "text=\"File: $1\""; }
