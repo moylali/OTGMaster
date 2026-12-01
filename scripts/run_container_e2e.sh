@@ -639,6 +639,10 @@ case_screen_settings() {
   echo "$X" | grep -q 'content-desc="choose_file"' || { fail "no Choose a file"; return 1; }
   echo "$X" | grep -q 'content-desc="choose_folder"' && { fail "a second button for backup folders"; return 1; }
   echo "$X" | grep -q 'Its files then show up' && { fail "the intro text is still under the title"; return 1; }
+  # The info icon beside it lists what opens, and which file to choose in a backup folder.
+  tap 'content-desc="supported_types"' || { fail "no info icon beside Choose a file"; return 1; }; sleep 1; X=$(dump)
+  echo "$X" | grep -q 'file named config' && echo "$X" | grep -q 'file named Info.plist' || { fail "the info dialog does not say which file to choose in a backup folder"; tap 'content-desc="supported_types_close"'; return 1; }
+  tap 'content-desc="supported_types_close"'; sleep 1
   panel_open; on_screen 'text="Mounted containers"' || { fail "the panel is not called Mounted containers"; panel_close; return 1; }; panel_close
   tap 'content-desc="settings"' || { fail "no Settings"; return 1; }; sleep 1; X=$(dump)
   # One row per setting, as in OTG Master; scrolled down to when needed.
@@ -732,7 +736,7 @@ run_case aescrypt "An AES Crypt file made by pyAesCrypt: a wrong password refuse
 run_case aescrypt_v3 "AES Crypt version 3: aescrypt.com's own file (aescrypt_cli 4.0.0.0) refuses a wrong password and opens with apples, and hello.txt inside reads by SHA-256; flower.jpg in the same layout, 300,000 PBKDF2 rounds, reads by SHA-256 through saf-probe's grant." case_aescrypt_v3
 run_case ui_killed "Milestone 2b: the screen's process (:ui) is killed while another app holds a descriptor on an open ZIP; the engine process lives on, the held read and a fresh read return the right bytes, and the relaunched screen lists the container." case_ui_killed
 run_case zip_and_veracrypt "A ZIP and a VeraCrypt container open together; the same flower.jpg reads from both through the same provider code, while a descriptor held on the ZIP's streamed entry seeks to 1 MiB." case_zip_and_veracrypt
-run_case screen_settings "The main screen has one Choose a file button under the title; the panel is called Mounted containers; Settings is one row per setting as in OTG Master (theme, idle lock, lock on screen off, read-only, remember passwords, Report issue, version with this build's commit, support), and each row's dialog holds its controls." case_screen_settings
+run_case screen_settings "The main screen has one Choose a file button under the title, and an info icon beside it listing what opens and which file to choose in a restic repository or sparse bundle; the panel is called Mounted containers; Settings is one row per setting as in OTG Master (theme, idle lock, lock on screen off, read-only, remember passwords, Report issue, version with this build's commit, support), and each row's dialog holds its controls." case_screen_settings
 run_case open_with_types "Open with lists Container Master for every MIME type its files arrive as: octet-stream (VeraCrypt, LUKS, AES Crypt, raw images), ZIP, ISO, TAR, gzip, .tgz (x-gtar-compressed), 7z and DMG, and the other names file managers use, as Android's own resolver answers." case_open_with_types
 run_case open_with_zip "Open with: a ZIP handed over by another app (saf-probe, ACTION_VIEW, a read grant) mounts at once, Mounted containers opens, and flower.jpg reads by SHA-256." case_open_with_zip
 run_case open_with_veracrypt "Open with: a VeraCrypt file handed over as octet-stream lands on the form, and its password unlocks it under its usual ID." case_open_with_veracrypt
