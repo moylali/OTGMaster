@@ -72,6 +72,21 @@
     <string name="format_targz">This is a gzip-compressed TAR archive. It opens without a password, read-only.</string>
     <string name="format_7z">This is a 7z archive. Enter its password if it has one. It opens read-only.</string>
     <string name="password_if_any">Password (leave empty if none)</string>
+    <string name="supported_types_title">What Container Master opens</string>
+    <string-array name="supported_types">
+        <item>VeraCrypt volumes (.hc, .tc or any name)</item>
+        <item>LUKS1 and LUKS2 volumes</item>
+        <item>AES Crypt files (.aes)</item>
+        <item>ZIP, TAR, .tar.gz and 7z archives</item>
+        <item>ISO disc images (.iso)</item>
+        <item>Disk images (.img), one partition at a time</item>
+        <item>macOS disk images (.dmg)</item>
+    </string-array>
+    <string name="supported_folders_heading">Backups stored as folders</string>
+    <string-array name="supported_folders">
+        <item>restic repository: choose the file named config in it</item>
+        <item>macOS sparse bundle: choose the file named Info.plist in it</item>
+    </string-array>
     <string name="choose_backup_folder">This file is part of a backup folder. Choose the folder to open the backup.</string>
     <string name="on">On</string>
     <string name="off">Off</string>

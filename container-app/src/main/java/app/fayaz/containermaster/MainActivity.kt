@@ -40,6 +40,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
@@ -63,6 +64,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -302,9 +304,16 @@ private fun Screen(theme: String, incoming: Uri?, onIncomingTaken: () -> Unit, o
                     .verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                OutlinedButton(onClick = { pick.launch(arrayOf("*/*")) }, enabled = !busy, modifier = Modifier.desc("choose_file")) {
-                    Text(stringResource(R.string.choose_file))
+                var showTypes by remember { mutableStateOf(false) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { pick.launch(arrayOf("*/*")) }, enabled = !busy, modifier = Modifier.desc("choose_file")) {
+                        Text(stringResource(R.string.choose_file))
+                    }
+                    IconButton(onClick = { showTypes = true }, modifier = Modifier.desc("supported_types")) {
+                        Icon(Icons.Outlined.Info, contentDescription = stringResource(R.string.supported_types_title))
+                    }
                 }
+                if (showTypes) SupportedTypesDialog { showTypes = false }
                 picked?.let { p ->
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp)) {
@@ -571,6 +580,28 @@ private fun SettingsDialogRow(id: String, title: String, summary: String, conten
             },
         )
     }
+}
+
+/**
+ * What Choose a file opens: every format, and for the two that are folders (a restic repository,
+ * a macOS sparse bundle) which file in the folder to choose.
+ */
+@Composable
+private fun SupportedTypesDialog(onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.semantics { contentDescription = "supported_types_dialog"; testTagsAsResourceId = true },
+        title = { Text(stringResource(R.string.supported_types_title)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (line in stringArrayResource(R.array.supported_types)) Text("• $line", style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.supported_folders_heading), style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.padding(top = 8.dp))
+                for (line in stringArrayResource(R.array.supported_folders)) Text("• $line", style = MaterialTheme.typography.bodyMedium)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss, modifier = Modifier.desc("supported_types_close")) { Text(stringResource(R.string.close)) } },
+    )
 }
 
 /** A settings row that does [onClick] itself: Report issue opens its screen, the others their dialog. */
