@@ -498,6 +498,73 @@ object ContainerSessions : MountRegistry {
         }
     }
 
+    /**
+     * The volumes of the raw disk image [uri] (F20), each with what is in it or why it cannot be
+     * opened, for the screen's partition list. Read-only.
+     */
+    fun imageSlices(context: Context, uri: Uri, displayName: String): List<app.fayaz.otgmaster.partition.DiskImageLayout.Slice> {
+        val masked = app.fayaz.otgmaster.feedback.PathMask.mark(displayName)
+        val descriptor = context.contentResolver.openFileDescriptor(uri, "r") ?: throw java.io.FileNotFoundException("The file could not be opened")
+        return descriptor.use { d ->
+            val layout = app.fayaz.otgmaster.partition.DiskImageLayout.read(deviceOver(d, READ_ONLY_REASON))
+                ?: throw java.io.IOException("This file is not a disk image")
+            CmLog.log("$masked: ${when (layout.scheme) {
+                app.fayaz.otgmaster.partition.DiskImageLayout.Scheme.WHOLE -> "one volume, no partition table"
+                app.fayaz.otgmaster.partition.DiskImageLayout.Scheme.MBR -> "an MBR"
+                app.fayaz.otgmaster.partition.DiskImageLayout.Scheme.GPT -> "a GPT"
+            }}; " + layout.slices.joinToString("; ") { sl ->
+                "${sl.number}: ${sl.blockCount * 512 / 1_048_576} MiB at sector ${sl.firstBlock}, " + (sl.fileSystem ?: sl.problem)
+            })
+            layout.slices
+        }
+    }
+
+    /**
+     * Opens volume [number] of the raw disk image [uri] read-only and publishes it as a root of
+     * its own (F20): an image with two partitions can have both open, and locking one leaves the
+     * other readable, since each has its own descriptor. The range is checked again here, not
+     * taken from the screen's list, so a file changed in between is judged as it is now.
+     */
+    fun openImage(context: Context, uri: Uri, displayName: String, number: Int): Session {
+        val masked = app.fayaz.otgmaster.feedback.PathMask.mark(displayName)
+        CmLog.log("Opening volume $number of $masked, a disk image")
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        val descriptor = context.contentResolver.openFileDescriptor(uri, "r")
+            ?: throw java.io.FileNotFoundException("The file could not be opened")
+        try {
+            val disk = deviceOver(descriptor, READ_ONLY_REASON)
+            val layout = app.fayaz.otgmaster.partition.DiskImageLayout.read(disk) ?: throw java.io.IOException("This file is not a disk image")
+            val slice = layout.slices.firstOrNull { it.number == number } ?: throw java.io.IOException("The image has no volume $number")
+            slice.problem?.let { throw java.io.IOException(it) }
+            val head = disk.readBlocks(0, minOf(app.fayaz.otgmaster.partition.DiskImageLayout.ID_HEAD_BLOCKS.toLong(), disk.blockCount).toInt())
+            val id = app.fayaz.otgmaster.partition.DiskImageLayout.sliceId(disk.blockCount * 512, head, slice)
+            if (sessions.any { it.id == id }) { CmLog.log("Volume $number of $masked is already open"); throw AlreadyOpenException() }
+            val part: app.fayaz.otgmaster.block.RawBlockDevice =
+                if (slice.firstBlock == 0L && slice.blockCount == disk.blockCount) disk
+                else app.fayaz.otgmaster.block.SlicedBlockDevice(disk, slice.firstBlock, slice.blockCount)
+            val cached = CachedBlockDevice(part, readAheadBytes = CachedBlockDevice.DEFAULT_READAHEAD_BYTES)
+            val fs = if (slice.fileSystem == "APFS") {
+                try { DiskMounter.mountApfs(cached, null) } catch (e: app.fayaz.otgmaster.apfs.ApfsFileSystem.WrongPasswordException) {
+                    throw java.io.IOException("Its APFS volume is encrypted. Container Master does not open encrypted APFS inside raw disk images yet")
+                }
+            } else DiskMounter.mount(cached, readOnly = true)
+            val name = if (layout.scheme == app.fayaz.otgmaster.partition.DiskImageLayout.Scheme.WHOLE) displayName else "$displayName: ${slice.name}"
+            val session = veraCryptSession(id, name, uri, fs, java.io.Closeable {}, descriptor, format = "Disk image")
+            synchronized(this) {
+                if (sessions.any { it.id == id }) { session.close(); throw AlreadyOpenException() }
+                touch(id); sessions += session; _open.value = sessions.toList()
+            }
+            notifyRoots(context)
+            CmLog.log("Opened volume $number of $masked (${session.fileSystemName}, read-only) in ${android.os.SystemClock.elapsedRealtime() - t0} ms; open as $id")
+            return session
+        } catch (e: AlreadyOpenException) {
+            runCatching { descriptor.close() }; throw e
+        } catch (e: Exception) {
+            runCatching { descriptor.close() }
+            CmLog.log("Could not open volume $number of $masked: ${e.message ?: e.javaClass.simpleName}"); throw e
+        }
+    }
+
     /** The partitions of a GPT on [disk] (first sector, count), named by their GPT names; empty without a GPT. */
     private fun gptPartitions(disk: app.fayaz.otgmaster.block.RawBlockDevice): List<Triple<String, Long, Long>> = runCatching {
         val h = java.nio.ByteBuffer.wrap(disk.readBlocks(1, 1)).order(java.nio.ByteOrder.LITTLE_ENDIAN)
@@ -741,7 +808,8 @@ object ContainerSessions : MountRegistry {
             if (len < 512) ByteArray(0) else java.nio.ByteBuffer.allocate(512).also { b -> var p = len - 512
                 while (b.hasRemaining()) { if (ch.read(b, p).also { p += it } < 0) break } }.array()
         } }.getOrNull() ?: ByteArray(0)
-        val format = if (app.fayaz.otgmaster.dmg.UdifImage.looksLikeUdif(tail)) ContainerFormat.DMG else ContainerFormat.detect(head, s16)
+        val format = if (app.fayaz.otgmaster.dmg.UdifImage.looksLikeUdif(tail)) ContainerFormat.DMG
+            else ContainerFormat.detect(head, s16, first.copyOf(minOf(first.size, app.fayaz.otgmaster.partition.DiskImageLayout.HEAD_BYTES)))
         CmLog.log("Chose ${app.fayaz.otgmaster.feedback.PathMask.mark(displayName)}: " + when (format) {
             ContainerFormat.VERACRYPT -> "no known signature, so it is offered as VeraCrypt"
             ContainerFormat.LUKS -> "a LUKS volume"
@@ -754,6 +822,7 @@ object ContainerSessions : MountRegistry {
             ContainerFormat.RESTIC -> "a restic repository"
             ContainerFormat.DMG -> "a macOS disk image"
             ContainerFormat.SPARSEBUNDLE -> "a macOS sparse bundle"
+            ContainerFormat.IMAGE -> "a disk image, opened read-only without a password"
         })
         return Detected(format, passwordIdFor(format, head))
     }

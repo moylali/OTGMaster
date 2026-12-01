@@ -91,7 +91,7 @@ only matters once Container Master exists.
 | F1 | JNI-visible names | Implemented, recorded above. Milestone 2 moved `RawBlockDevice` to `:mount-core` and the drivers, crypto layers, formatters and native code to `:disk-engine`, all under the same binary names | Native inventory above; `mount-core.pro`, `consumer-rules.pro`. Release and benchmark APKs before and after the move: the same 60 (release) and 62 (benchmark) `Java_` exports per ABI, all 16 `.so` files byte-identical, the same 18 class names left unrenamed by R8 |
 | F2 | Native instrumentation per variant | Implemented, in `:disk-engine` since Milestone 2 | The library has the app's four build types by name: debug and benchmark pass `-DOTG_IO_STATS=ON` and compile `disk-engine/src/debug` (`ExFatIoStats`); release and minified do neither. The benchmark APK still exports the 2 counter symbols and carries `ExFatIoStats`; the release APK has neither |
 | F3 | Explicit disk mounter instead of factory registration | Planned | `MainActivity` registers the exFAT, ext4, NTFS and APFS creators with libaums' `FileSystemFactory` and mounts through `createFileSystem` |
-| N1 | Read-only guard on raw drivers | Partly | `ReadOnlyBlockDeviceDriver` guards the byte driver; there is no raw-block guard above the cache yet |
+| N1 | Read-only guard on raw drivers | Implemented (#247) | `ReadOnlyBlockDeviceDriver` guards the byte route (FAT32); `ReadOnlyRawBlockDevice` guards the raw route DiskMounter hands exFAT, ext, NTFS and APFS. `DirectDispatchParityTest`: 0 write attempts on every read-only mount |
 | F4 | Visible lifetime for a background mount | Partly, for OTG | `MountedDriveService` is a `connectedDevice` foreground service; idle relock and Lock all are second-app work |
 | F5 | Session generations and held descriptors | Partly | Per-drive proxy threads (`4307067`), handles bound to their filesystem (`ProviderOpenLockTest`: "a handle from before Format can neither write nor close onto the new filesystem"); no explicit generation or admission count |
 | F6 | Provider behaviour | Partly | Resolve and truncate under the drive lock (`ProviderOpenLockTest`). Gaps confirmed in code: create and rename pass the display name through unchecked; path lookup lists every directory along the path (`getFileForDocId`); `queryRoots` computes free space whatever the projection; proxy callbacks do not translate failures to errno values |
@@ -108,7 +108,7 @@ only matters once Container Master exists.
 | F17 | Ancestry from the mounted tree | Planned | `isChildDocument` and `findDocumentPath` compare path strings |
 | F18 | Cooperative KDF cancellation | Planned | No cancellation in `VeraCryptUnlocker` or `LuksUnlocker` |
 | F19 | Generalised mount input | Planned | Input is a `RawBlockDevice` only |
-| F20 | Image scope | Second app | |
+| F20 | Image scope | Partly | Container Master: VeraCrypt and LUKS files, ISO, AES Crypt, DMG and sparse bundles; raw `.img` (one volume, MBR or GPT, 512- or 4096-byte GPT sectors), each partition read-only as its own root, with invalid and overlapping ranges listed and refused (`DiskImageLayout`, `DiskImageLayoutTest`, container E2E `image_*`). Not yet: BitLocker, LUKS and encrypted APFS inside raw images, MBR extended partitions, writes |
 | F21 | Shared algorithm capabilities | Planned | Cipher and hash lists live in the app (`VeraCryptCipher`) |
 
 ## The independent client

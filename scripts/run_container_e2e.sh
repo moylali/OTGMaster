@@ -94,6 +94,37 @@ if [ ! -f testdata-container/restic/config ]; then
     || { echo "restic fixture failed"; rm -rf testdata-container/restic; exit 1; }
   rm -rf "$RESTIC_SRC"
 fi
+# Raw disk images (F20), ext4 filled by mkfs.ext4 -d (no root): two.img, an MBR with partition 2
+# at an odd sector after a gap; gpt.img, a GPT with named partitions; whole.img, one volume and no
+# table; bad.img, an MBR written by hand (sfdisk refuses it) whose 1 and 2 overlap and 3 runs past the end.
+if [ ! -f testdata-container/image/bad.img ]; then
+  command -v sfdisk >/dev/null && command -v mkfs.ext4 >/dev/null || { echo "the disk image fixtures need sfdisk and mkfs.ext4"; exit 1; }
+  t=$(mktemp -d); I=testdata-container/image; mkdir -p $I "$t/a/nested/very/deep/folder" "$t/b"
+  cp testdata/flower.jpg "$t/a/"; : > "$t/a/nested/very/deep/folder/empty_file.txt"; printf 'Hello World\n' > "$t/b/file with spaces.txt"
+  mkfs.ext4 -q -F -b 4096 -L PHOTOS -d "$t/a" "$t/a.img" 16M && mkfs.ext4 -q -F -b 4096 -L NOTES -d "$t/b" "$t/b.img" 12M || { echo "ext4 for the disk images failed"; exit 1; }
+  put() { dd if="$2" of="$1" bs=512 seek="$3" conv=notrunc status=none; }
+  truncate -s 40M $I/two.img
+  printf 'label: dos\nstart=2048, size=32768, type=83\nstart=35593, size=24576, type=83\n' | sfdisk -q $I/two.img >/dev/null 2>&1 || { echo "sfdisk (MBR) failed"; exit 1; }
+  put $I/two.img "$t/a.img" 2048; put $I/two.img "$t/b.img" 35593
+  truncate -s 40M $I/gpt.img
+  printf 'label: gpt\nstart=2048, size=32768, name="Photos"\nstart=40960, size=24576, name="Notes"\n' | sfdisk -q $I/gpt.img >/dev/null 2>&1 || { echo "sfdisk (GPT) failed"; exit 1; }
+  put $I/gpt.img "$t/a.img" 2048; put $I/gpt.img "$t/b.img" 40960
+  cp "$t/a.img" $I/whole.img
+  truncate -s 24M $I/bad.img; put $I/bad.img "$t/a.img" 2048
+  python3 - $I/bad.img <<'PY' || { echo "the broken MBR fixture failed"; exit 1; }
+import struct, sys
+s = bytearray(512)
+for i, (first, count) in enumerate([(2048, 32768), (30000, 4000), (40000, 100000)]):
+    struct.pack_into('<B3xB3xII', s, 446 + 16 * i, 0, 0x83, first, count)
+s[510:512] = b'\x55\xaa'
+with open(sys.argv[1], 'r+b') as f: f.write(s)
+PY
+  rm -rf "$t"
+fi
+# The ID Container Master gives a disk image's volume: SHA-256 of "disk-image:<length>:<first>:<count>:"
+# and the image's first 32 KiB, first 10 hex (DiskImageLayout.sliceId).
+img_id() { python3 -c 'import hashlib,os,sys; f,a,c=sys.argv[1],int(sys.argv[2]),int(sys.argv[3]); h=open(f,"rb").read(32768); print(hashlib.sha256(b"disk-image:%d:%d:%d:"%(os.path.getsize(f),a,c)+h).hexdigest()[:10])' "$@"; }
+ID_IMG1=$(img_id testdata-container/image/two.img 2048 32768); ID_IMG2=$(img_id testdata-container/image/two.img 35593 24576)
 # An AES Crypt version 2 file, made by pyAesCrypt through uv, holding flower.jpg.
 if [ ! -f testdata-container/aes/flower.jpg.aes ]; then
   mkdir -p testdata-container/aes
@@ -117,8 +148,9 @@ echo "Building Container Master and saf-probe..."
 APK_COMMIT=$(grep -oE 'GIT_COMMIT = "[^"]*"' container-app/build/generated/source/buildConfig/debug/app/fayaz/containermaster/BuildConfig.java | cut -d'"' -f2)
 adb -s "$S" install -r container-app/build/outputs/apk/debug/container-app-debug.apk >/dev/null || exit 1
 adb -s "$S" install -r tools/saf-probe/build/outputs/apk/debug/saf-probe-debug.apk >/dev/null || exit 1
-for t in ext4 ntfs luks2 luks1 zip iso tar targz 7z 7zenc dmg; do
-  case $t in luks2) src=testdata/m_luks2_ext4/test.img ;; luks1) src=testdata/m_luks1_ext4/test.img ;; zip) src=testdata-container/zip/test.zip ;; iso) src=testdata-container/iso/test.iso ;;
+for t in ext4 ntfs luks2 luks1 zip iso tar targz 7z 7zenc dmg img2 imggpt imgwhole imgbad imgapfs; do
+  case $t in imgapfs) src=testdata/apfs/apfs_cs/test.img ;; img2) src=testdata-container/image/two.img ;; imggpt) src=testdata-container/image/gpt.img ;;
+    imgwhole) src=testdata-container/image/whole.img ;; imgbad) src=testdata-container/image/bad.img ;; luks2) src=testdata/m_luks2_ext4/test.img ;; luks1) src=testdata/m_luks1_ext4/test.img ;; zip) src=testdata-container/zip/test.zip ;; iso) src=testdata-container/iso/test.iso ;;
     dmg) src=testdata-container/dmg/test.dmg ;; tar) src=testdata-container/archives/test.tar ;; targz) src=testdata-container/archives/test.tar.gz ;; 7z) src=testdata-container/archives/test.7z ;; 7zenc) src=testdata-container/archives/test.7zenc ;;
     *) src=testdata/$t/test.img ;; esac
   want=$(sha256sum $src | cut -d' ' -f1)
@@ -489,6 +521,84 @@ case_sparsebundle_read() {
   local r; r=$(read_sha "$TREE" flower.jpg); [ "$r" = "\"sha256\": \"$FLOWER\"" ] || { fail "flower.jpg: $r"; return 1; }
 }
 
+# open_slice <n>: taps the Open of a disk image's volume n; prints "opened" or "message: <text>".
+open_slice() {
+  tap "content-desc=\"open_slice_$1\"" || { echo "message: no Open for volume $1"; return 1; }
+  local X i; for i in $(seq 1 60); do sleep 1; X=$(dump)
+    echo "$X" | grep -q 'content-desc="message"' && break
+    echo "$X" | grep -q 'content-desc="close_open_containers"' && break; done
+  if echo "$X" | grep -q 'content-desc="message"'; then
+    echo "message: $(echo "$X" | grep -oE 'text="[^"]*"[^>]*content-desc="message"' | sed -E 's/text="([^"]*)".*/\1/')"
+  else panel_close; echo opened; fi; }
+lock_one() { panel_open; tap "content-desc=\"lock_$1\""; sleep 3; panel_close; }
+device_sha() { adb -s "$S" shell sha256sum "/sdcard/Download/$1" | cut -d' ' -f1; }
+
+case_image_two_partitions() {
+  local before; before=$(device_sha cm-img2.hc)
+  cm_front; pick cm-img2.hc || { fail "could not pick the disk image"; return 1; }
+  dump | grep -q 'This is a disk image' || { fail "not recognised as a disk image"; return 1; }
+  on_screen 'content-desc="slice_1"' && on_screen 'content-desc="slice_2"' || { fail "the two partitions are not listed"; return 1; }
+  local r; r=$(open_slice 1); [ "$r" = opened ] || { fail "partition 1: $r"; return 1; }
+  r=$(open_slice 2); [ "$r" = opened ] || { fail "partition 2: $r"; return 1; }
+  local ids; ids=$(open_ids | sort | tr '\n' ' ')
+  [ "$ids" = "$(printf '%s\n' "$ID_IMG1" "$ID_IMG2" | sort | tr '\n' ' ')" ] || { fail "open IDs '$ids', expected $ID_IMG1 and $ID_IMG2"; return 1; }
+  local t1 t2; t1=$(grant "$ID_IMG1"); t2=$(grant "$ID_IMG2"); [ -n "$t1" ] && [ -n "$t2" ] || { fail "no grant on a partition"; return 1; }
+  r=$(read_sha "$t1" flower.jpg); [ "$r" = "\"sha256\": \"$FLOWER\"" ] || { fail "partition 1 flower.jpg: $r"; return 1; }
+  r=$(read_sha "$t1" nested/very/deep/folder/empty_file.txt); [ "$r" = "\"sha256\": \"$EMPTY\"" ] || { fail "partition 1 empty_file.txt: $r"; return 1; }
+  r=$(read_sha "$t2" "file with spaces.txt"); [ "$r" = "\"sha256\": \"$SPACES\"" ] || { fail "partition 2 file with spaces.txt: $r"; return 1; }
+  r=$(read_sha "$t1" "file with spaces.txt"); [[ "$r" == '"error"'* ]] || { fail "partition 1 shows partition 2's file: $r"; return 1; }
+  # Lock one: its grant reads nothing, its sibling's still reads.
+  lock_one "$ID_IMG1"
+  r=$(read_sha "$t1" flower.jpg); [[ "$r" == '"error"'* ]] || { fail "partition 1 read after its lock: $r"; return 1; }
+  r=$(read_sha "$t2" "file with spaces.txt"); [ "$r" = "\"sha256\": \"$SPACES\"" ] || { fail "partition 2 after partition 1 was locked: $r"; return 1; }
+  # Picked again: partition 1 opens under the same ID, so the held grant reads again.
+  cm_front; pick cm-img2.hc || { fail "could not pick the image again"; return 1; }
+  r=$(open_slice 1); [ "$r" = opened ] || { fail "partition 1 again: $r"; return 1; }
+  r=$(read_sha "$t1" flower.jpg); [ "$r" = "\"sha256\": \"$FLOWER\"" ] || { fail "the held grant after a fresh open: $r"; return 1; }
+  [ "$(device_sha cm-img2.hc)" = "$before" ] || { fail "the image changed"; return 1; }
+}
+
+case_image_gpt() {
+  cm_front; pick cm-imggpt.hc || { fail "could not pick the disk image"; return 1; }
+  on_screen 'text="Photos"' && on_screen 'text="Notes"' || { fail "the GPT names are not shown"; return 1; }
+  local r; r=$(open_slice 2); [ "$r" = opened ] || { fail "Notes: $r"; return 1; }
+  local id; id=$(open_ids | tail -1); local tree; tree=$(grant "$id"); [ -n "$tree" ] || { fail "no grant"; return 1; }
+  r=$(read_sha "$tree" "file with spaces.txt"); [ "$r" = "\"sha256\": \"$SPACES\"" ] || { fail "file with spaces.txt: $r"; return 1; }
+}
+
+case_image_whole() {
+  cm_front; pick cm-imgwhole.hc || { fail "could not pick the disk image"; return 1; }
+  on_screen 'text="Whole image"' || { fail "not listed as one whole volume"; return 1; }
+  local r; r=$(open_slice 1); [ "$r" = opened ] || { fail "open: $r"; return 1; }
+  panel_open; on_screen 'Disk image, ext4, read-only' || { fail "the panel does not say Disk image, ext4, read-only"; panel_close; return 1; }; panel_close
+  local id; id=$(open_ids | tail -1); local tree; tree=$(grant "$id"); [ -n "$tree" ] || { fail "no grant"; return 1; }
+  r=$(read_sha "$tree" flower.jpg); [ "$r" = "\"sha256\": \"$FLOWER\"" ] || { fail "flower.jpg: $r"; return 1; }
+}
+
+case_image_apfs() {
+  cm_front; pick cm-imgapfs.hc || { fail "could not pick the disk image"; return 1; }
+  dump | grep -q 'This is a disk image' || { fail "not recognised as a disk image"; return 1; }
+  local X; X=$(dump); echo "$X" | grep -q 'APFS' || { fail "no APFS partition listed"; return 1; }
+  local n; n=$(echo "$X" | grep -oE 'resource-id="open_slice_[0-9]+"[^>]*enabled="true"' | head -1 | sed -E 's/.*open_slice_([0-9]+).*/\1/')
+  [ -n "$n" ] || { fail "no partition can be opened"; return 1; }
+  local r; r=$(open_slice "$n"); [ "$r" = opened ] || { fail "open: $r"; return 1; }
+  panel_open; on_screen 'Disk image, APFS, read-only' || { fail "the panel does not say Disk image, APFS, read-only"; panel_close; return 1; }; panel_close
+  local id; id=$(open_ids | tail -1); local tree; tree=$(grant "$id"); [ -n "$tree" ] || { fail "no grant"; return 1; }
+  r=$(read_sha "$tree" flower.jpg); [ "$r" = "\"sha256\": \"$FLOWER\"" ] || { fail "flower.jpg: $r"; return 1; }
+}
+
+case_image_invalid() {
+  cm_front; pick cm-imgbad.hc || { fail "could not pick the disk image"; return 1; }
+  local X; X=$(dump)
+  echo "$X" | grep -q 'overlaps partition 2' && echo "$X" | grep -q 'overlaps partition 1' || { fail "the overlap is not named"; return 1; }
+  echo "$X" | grep -q 'runs past the end of the image' || { fail "the range past the end is not named"; return 1; }
+  local n; for n in 1 2 3; do
+    # The button's own node carries the test tag as resource-id and its enabled state; content-desc is on a child.
+    echo "$X" | grep -qE "resource-id=\"open_slice_$n\"[^>]*enabled=\"false\"" || { fail "volume $n can be opened"; return 1; }
+  done
+  [ -z "$(open_ids)" ] || { fail "something opened"; return 1; }
+}
+
 case_screen_settings() {
   cm_front
   local X; X=$(dump)
@@ -582,6 +692,11 @@ run_case open_with_targz "Open with: a .tar.gz handed over as application/gzip m
 run_case restic_read "A restic repository made by desktop restic, picked as a folder: recognised, a wrong password refused, the right one mounts it with its snapshot as a folder, and flower.jpg, a name with spaces and an empty file six folders down read by SHA-256." case_restic_read
 run_case dmg_read "A macOS disk image (UDIF with LZFSE, zlib, raw and bzip2 chunks) of the APFS GPT disk a Mac made: recognised by its trailer, opened with no password, the APFS partition found in the GPT inside, and flower.jpg reads by SHA-256." case_dmg_read
 run_case sparsebundle_read "A macOS sparse bundle (the APFS GPT disk a Mac made, in 1 MiB bands, zero bands absent and some cut short), picked as a folder: recognised, opened with no password, and flower.jpg reads by SHA-256." case_sparsebundle_read
+run_case image_two_partitions "A raw disk image with an MBR and two ext4 partitions, the second at an odd sector after a gap: both listed, both open at once under their own IDs, each reads its own files by SHA-256 and not the other's; locking one leaves the other readable; picked again, the first opens under the same ID and its held grant reads again; the image is unchanged." case_image_two_partitions
+run_case image_gpt "A GPT image: the partitions show their GPT names, and the second one opens and reads by SHA-256." case_image_gpt
+run_case image_whole "An ext4 volume written straight to the file, no partition table: one whole-image volume, opened read-only, flower.jpg reads by SHA-256." case_image_whole
+run_case image_apfs "The APFS GPT disk a Mac made, as a raw image: its APFS partition is listed, opens read-only, and flower.jpg reads by SHA-256." case_image_apfs
+run_case image_invalid "An MBR whose partitions 1 and 2 overlap and whose 3 runs past the end: each is listed with the reason and none can be opened." case_image_invalid
 run_case lock_all_service "The foreground service runs while a container is open; Lock all closes it and the service stops; the container file is unchanged." case_lock_all_service
 
 {
