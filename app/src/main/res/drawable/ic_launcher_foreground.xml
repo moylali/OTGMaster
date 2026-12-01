@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- OTG Master's launcher icon: a USB-C flash drive seen from above, plug up, running off the bottom. Written by scripts/render_icons.py; change it there. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#D7DCE0"
+        android:pathData="M49,24 H59 A4,4 0 0 1 63,28 V40 A4,4 0 0 1 59,44 H49 A4,4 0 0 1 45,40 V28 A4,4 0 0 1 49,24 Z" />
+    <path
+        android:fillColor="#9AA1A8"
+        android:pathData="M48.3,33.2 H59.7 A0.8,0.8 0 0 1 60.5,34 V34 A0.8,0.8 0 0 1 59.7,34.8 H48.3 A0.8,0.8 0 0 1 47.5,34 V34 A0.8,0.8 0 0 1 48.3,33.2 Z" />
+    <path
+        android:fillColor="#5A6168"
+        android:pathData="M42,40 H66 A9,9 0 0 1 75,49 V119 A9,9 0 0 1 66,128 H42 A9,9 0 0 1 33,119 V49 A9,9 0 0 1 42,40 Z" />
+    <path
+        android:fillColor="#3D4247"
+        android:pathData="M33,50 H75 A0,0 0 0 1 75,50 V128 A0,0 0 0 1 75,128 H33 A0,0 0 0 1 33,128 V50 A0,0 0 0 1 33,50 Z" />
+    <path
+        android:fillColor="#464B51"
+        android:pathData="M45,60 H63 A5,5 0 0 1 68,65 V123 A5,5 0 0 1 63,128 H45 A5,5 0 0 1 40,123 V65 A5,5 0 0 1 45,60 Z" />
+</vector>
