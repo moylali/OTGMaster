@@ -770,6 +770,97 @@ protect_case() {
   [ -n "$before" ] && [ "$before" = "$after" ] || { fail "the hidden volume changed ($before -> $after)"; return 1; }
 }
 
+# pick_otg <file> [backup]: Choose a file, then OTG Master's drive (the root whose title starts
+# with $CM_OTG_ROOT), its containers folder and <file>. With backup, <file> is in a backup folder
+# (containers/<folder>/<file>, given as "<folder>/<file>") and the folder picker the app opens next
+# is accepted.
+# tap_last <pattern>: taps the last node on screen matching <pattern> (tap takes the first).
+tap_last() {
+  local xy; xy=$(dump | grep -oE "$1[^>]*bounds=\"\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]\"" | tail -1 | grep -oE '\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]' \
+    | sed -E 's/\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]/\1 \2 \3 \4/' | awk '{print int(($1+$3)/2), int(($2+$4)/2)}')
+  [ -n "$xy" ] || return 1; adb -s "$S" shell input tap $xy; }
+pick_otg() {
+  tap 'content-desc="choose_file"' || return 1; sleep 4
+  # The picker reopens where it was: inside containers (it lists apfs.sparsebundle, the first
+  # fixture), at the drive's root (it lists containers), in Recent (the drive is among "Browse
+  # files in other apps"), or elsewhere: then the roots list. The drive's name is tapped where it
+  # appears last on screen: the first match can be a breadcrumb or a list still sliding in.
+  local X; X=$(dump)
+  if ! echo "$X" | grep -q 'text="apfs.sparsebundle"'; then
+    if ! echo "$X" | grep -q 'text="containers"'; then
+      echo "$X" | grep -q "text=\"$CM_OTG_ROOT" || { tap 'content-desc="Show roots"'; sleep 3; }
+      tap_last "text=\"$CM_OTG_ROOT[^\"]*\"" || return 1; sleep 4
+    fi
+    tap 'text="containers"' || return 1; sleep 3
+  fi
+  local part; IFS=/ read -ra parts <<< "$1"
+  # A folder of 21 entries runs past the screen: scroll down until the name shows, then back up.
+  local h; h=$(adb -s "$S" shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1 | cut -dx -f2)
+  for part in "${parts[@]}"; do
+    local i; for i in $(seq 0 12); do tap "text=\"$part\"" && break
+      [ $i = 12 ] && return 1
+      adb -s "$S" shell input swipe 300 $((h * 7 / 10)) 300 $((h * 3 / 10)) 300; sleep 1; done
+    sleep 3
+  done
+  if [ "${2:-}" = backup ]; then
+    tap_any 'text="Use this folder"' 'text="USE THIS FOLDER"' || return 1; sleep 2
+    tap_any 'text="Allow"' 'text="ALLOW"' || return 1; sleep 4
+  fi
+  on_screen 'content-desc="chosen_file"'; }
+
+# otg_read <label> <file> <how> <password> <pim> <path> <sha>: one container on OTG Master's drive.
+otg_read() {
+  local label=$1 file=$2 how=$3 pw=$4 pim=$5 path=$6 want=$7 out id tree r
+  lock_all >/dev/null; cm_front
+  pick_otg "$file" $([ "$how" = backup ] && echo backup) || { echo "$label: could not pick $file on the drive"; return 1; }
+  case $how in
+    open) tap 'content-desc="open_zip"' || { echo "$label: no Open"; return 1; }
+          local i; for i in $(seq 1 60); do sleep 1; on_screen 'content-desc="chosen_file"' || break; on_screen 'content-desc="message"' && break; done
+          on_screen 'content-desc="message"' && { echo "$label: did not open"; return 1; }
+          id=$(open_ids | tail -1) ;;
+    slice) out=$(open_slice "$pim"); [ "$out" = opened ] || { echo "$label: $out"; return 1; }; id=$(open_ids | tail -1) ;;
+    *) out=$(unlock "$pw" "$pim"); [[ "$out" == opened\ * ]] || { echo "$label: $out"; return 1; }; id=${out#opened } ;;
+  esac
+  [ -n "$id" ] || { echo "$label: nothing open"; return 1; }
+  tree=$(grant "$id"); [ -n "$tree" ] || { echo "$label: no grant"; return 1; }
+  if [ "$path" = SNAPSHOT ]; then
+    local snap; snap=$(probe list --es tree "'$tree'" | grep -oE '"names": \[ "[^"]+"' | sed -E 's/.*\[ "//; s/"$//')
+    path="$snap/$RESTIC_PATH/flower.jpg"
+  fi
+  r=$(read_sha "$tree" "$path"); [ "$r" = "\"sha256\": \"$want\"" ] || { echo "$label: $path: $r"; return 1; }
+  echo "  $label: $path matches"; }
+
+# Every kind of container, opened from a VeraCrypt drive OTG Master has mounted: Container Master
+# reads them through OTG Master's provider, as any app would. Opt-in: CM_OTG_ROOT names the drive's
+# root in the picker; the drive holds the fixtures under containers/ (docs/TEST_DATA.md).
+case_otg_drive() {
+  [ -n "${CM_OTG_ROOT:-}" ] || { SKIP=1; WHY="CM_OTG_ROOT not set (a drive OTG Master has mounted)"; return 1; }
+  local r
+  for t in "VeraCrypt ext4|veracrypt-ext4.hc|unlock|password123|1|flower.jpg|$FLOWER" \
+           "VeraCrypt NTFS|veracrypt-ntfs.hc|unlock|password123|1|flower.jpg|$FLOWER" \
+           "LUKS1|luks1-ext4.img|unlock|password123||flower.jpg|$FLOWER" \
+           "LUKS2|luks2-ext4.img|unlock|password123||flower.jpg|$FLOWER" \
+           "ZIP|archive.zip|open|||flower.jpg|$FLOWER" \
+           "ISO|disc.iso|open|||flower.jpg|$FLOWER" \
+           "TAR|archive.tar|open|||flower.jpg|$FLOWER" \
+           "TAR.GZ|archive.tar.gz|open|||flower.jpg|$FLOWER" \
+           "7z|archive.7z|unlock|||flower.jpg|$FLOWER" \
+           "7z encrypted|archive-encrypted.7z|unlock|password123||flower.jpg|$FLOWER" \
+           "AES Crypt v2|flower.jpg.aes|unlock|password123||flower.jpg|$FLOWER" \
+           "AES Crypt v3|hello.txt.aes|unlock|apples||hello.txt|$HELLO" \
+           "DMG (APFS)|apfs-disk.dmg|unlock|||flower.jpg|$FLOWER" \
+           "disk image, partition 1|mbr-two-partitions.img|slice||1|flower.jpg|$FLOWER" \
+           "disk image, partition 2|mbr-two-partitions.img|slice||2|file with spaces.txt|$SPACES" \
+           "restic|restic-repo/config|backup|password123||SNAPSHOT|$FLOWER" \
+           "sparse bundle (APFS)|apfs.sparsebundle/Info.plist|backup|||flower.jpg|$FLOWER"; do
+    IFS='|' read -r label file how pw pim path want <<< "$t"
+    if [ "$how" = backup ]; then r=$(otg_read "$label" "$file" backup "$pw" "$pim" "$path" "$want") || { fail "$r"; return 1; }
+    else r=$(otg_read "$label" "$file" "$how" "$pw" "$pim" "$path" "$want") || { fail "$r"; return 1; }; fi
+    echo "$r"
+  done
+  lock_all >/dev/null
+}
+
 case_screen_settings() {
   cm_front
   local X; X=$(dump)
@@ -915,6 +1006,7 @@ run_case vc_hidden_pim "A hidden volume with PIM 7 opens with it." vc_option_cas
 run_case vc_protect_safe "Read-only mode off, Protect the hidden volume with its password: the outer volume opens for writing, a 1 MiB write lands, and the host finds the hidden volume's bytes unchanged." protect_case hidden_protect_safe 1048576 lands
 run_case vc_protect_trigger "The same, with a 28 MiB write that would reach the hidden volume: refused, and the host finds the hidden volume's bytes unchanged." protect_case hidden_protect_trigger 29360128 refused
 run_case vc_protect_wrong_password "Protection with a wrong hidden volume password: the outer volume does not open, and the message says the hidden volume's credentials." protect_case hidden_protect_wrong_password 0 wrong
+run_case otg_drive "Opt-in (CM_OTG_ROOT): a USB stick OTG Master has unlocked (VeraCrypt, ext4 inside) holds every kind of container; each is chosen on OTG Master's drive in the picker and opened, and a file inside reads by SHA-256 through saf-probe's grant: VeraCrypt (ext4, NTFS), LUKS1, LUKS2, ZIP, ISO, TAR, TAR.GZ, 7z (plain, encrypted), AES Crypt v2 and v3, a DMG, both partitions of an MBR disk image, a restic repository and a sparse bundle (each by its file, then its folder)." case_otg_drive
 run_case lock_all_service "The foreground service runs while a container is open; Lock all closes it and the service stops; the container file is unchanged." case_lock_all_service
 
 {

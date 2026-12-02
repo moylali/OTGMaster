@@ -1434,3 +1434,47 @@ After a phone run, `verify_volume.sh /dev/sdXN otgmaster-test-password-2026 <pim
 for VeraCrypt's default) opens each volume in desktop VeraCrypt and runs its checker:
 which, for partitions the app has encrypted, is also the check that VeraCrypt reads what
 the app wrote.
+
+## 17. Container Master's USB stick: every container inside a VeraCrypt drive
+
+For the container E2E's opt-in `otg_drive` case (`CM_OTG_ROOT=<the drive's root title>`):
+Container Master opens each kind of container from a USB stick that OTG Master has unlocked,
+reading through OTG Master's provider as another app would. The stick is the spare SanDisk Cruzer
+Blade (`4C530102400301116182`), which holds one VeraCrypt volume (AES, SHA-512, default PIM,
+password `otgmaster-test-password-2026`) with ext4 inside, holding:
+
+- `containers/`: the container suite's fixtures, under readable names:
+  - `veracrypt-ext4.hc`, `veracrypt-ntfs.hc` (testdata/ext4, testdata/ntfs);
+  - `luks1-ext4.img`, `luks2-ext4.img`;
+  - `archive.zip`, `disc.iso`, `archive.tar`, `archive.tar.gz`, `archive.7z`, `archive-encrypted.7z`;
+  - `flower.jpg.aes`, `flower-v3.jpg.aes`, `hello.txt.aes`;
+  - `apfs-disk.dmg`;
+  - `mbr-two-partitions.img`, `gpt-named.img`, `ext4-whole.img`, `mbr-broken.img`;
+  - `restic-repo/` and `apfs.sparsebundle/`.
+- `mac/`: the owner's Mac samples and `cm-sample.sha256`.
+
+Built without root, on otgdata (never the laptop disk), at the stick's partition size:
+
+```
+W=/run/media/fayaz/otgdata/cmtest      # tree/ holds containers/ and mac/ as above
+D=$(lsblk -dnpo NAME,SERIAL | awk '$2=="4C530102400301116182"{print $1}')
+sudo -n /usr/local/lib/otgmaster/format_test_drive.sh 4C530102400301116182 --label CMTEST
+SIZE=$(( $(cat /sys/block/${D#/dev/}/${D#/dev/}1/size) * 512 ))
+veracrypt -t -c --volume-type=normal $W/sandisk-vc.img --size=$SIZE --password=otgmaster-test-password-2026 \
+  --encryption=AES --hash=SHA-512 --filesystem=none --pim=0 --keyfiles= --random-source=/dev/urandom --non-interactive
+python3 scripts/fill_veracrypt_volume.py $W/sandisk-vc.img otgmaster-test-password-2026 0 --make-plain $W/plain.img
+mkfs.ext4 -q -F -b 4096 -L CMTEST -d $W/tree $W/plain.img && e2fsck -fn $W/plain.img
+python3 scripts/fill_veracrypt_volume.py $W/sandisk-vc.img otgmaster-test-password-2026 0 --fill $W/plain.img
+```
+
+Before writing, decrypt the data area again with `open_header` and compare it with `plain.img`.
+On 2026-12-01 all 1,884 4-MiB chunks matched. Writing the stick is destructive and is the
+owner's to run, kept apart from the commands above:
+
+```
+D=$(lsblk -dnpo NAME,SERIAL | awk '$2=="4C530102400301116182"{print $1}'); [ -n "$D" ] && sudo dd if=/run/media/fayaz/otgdata/cmtest/sandisk-vc.img of=${D}1 bs=4M conv=fsync status=progress
+```
+
+On the phone, OTG Master unlocks it read-only. The picker then lists it as "SanDisk Cruzer
+Blade · Encrypted drive (…)". The spare Netac (`0000000000003236`) was the first choice, but its
+controller failed on 2026-12-01: it now reports USB ID `ba57:1001` and 11 sectors.
