@@ -613,9 +613,11 @@ case_image_invalid() {
 # sample_reads <tree>: every file in cm-sample.sha256 read through the grant, by SHA-256.
 sample_reads() {
   local n=0 h p r
-  while read -r h p; do p=${p#./}
+  # The list on descriptor 3: adb reads stdin, and on stdin it swallowed the list after one file.
+  while read -r h p <&3; do p=${p#./}
     r=$(read_sha "$1" "$p"); [ "$r" = "\"sha256\": \"$h\"" ] || { echo "$p: $r"; return 1; }; n=$((n + 1))
-  done < "$CM_SAMPLES/cm-sample.sha256"
+  done 3< "$CM_SAMPLES/cm-sample.sha256"
+  [ "$n" = "$(grep -c . "$CM_SAMPLES/cm-sample.sha256")" ] || { echo "only $n files read"; return 1; }
   echo "$n files"; }
 
 case_mac_samples() {
@@ -640,7 +642,7 @@ case_screen_settings() {
   tap 'content-desc="settings"' || { fail "no Settings"; return 1; }; sleep 1; X=$(dump)
   # Top to bottom: a row is looked for after the ones above it, scrolling down when needed.
   local d; for d in idle_15 lock_on_screen_off read_only_mode remember_passwords forget_passwords settings_report_issue donate_kofi version; do
-    echo "$X" | grep -q "content-desc=\"$d\"" || { adb -s "$S" shell input swipe 500 1800 500 600 300; sleep 1; X=$(dump); }
+    echo "$X" | grep -q "content-desc=\"$d\"" || { swipe_up; sleep 1; X=$(dump); }
     echo "$X" | grep -q "content-desc=\"$d\"" || { fail "Settings has no $d"; tap 'content-desc="close_settings"'; return 1; }
   done
   echo "$X" | grep -q 'content-desc="donate_support_link"' || { fail "Settings has no support link"; tap 'content-desc="close_settings"'; return 1; }
