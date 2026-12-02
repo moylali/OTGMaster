@@ -640,7 +640,7 @@ case_mac_samples() {
   local f out id tree r
   for f in cm-hfs-zlib.dmg cm-hfs-lzfse.dmg cm-apfs-lzfse.dmg cm-hfs.sparsebundle cm-apfs.sparsebundle; do
     lock_all >/dev/null; cm_front
-    case $f in *.sparsebundle) pick_folder "$f" ;; *) pick "$f" ;; esac || { fail "could not pick $f"; return 1; }
+    case $f in *.sparsebundle) pick_folder "$f" Info.plist ;; *) pick "$f" ;; esac || { fail "could not pick $f"; return 1; }
     out=$(unlock ""); [[ "$out" == opened\ * ]] || { fail "$f: $out"; return 1; }
     id=${out#opened }; tree=$(grant "$id"); [ -n "$tree" ] || { fail "$f: no grant"; return 1; }
     r=$(sample_reads "$tree") || { fail "$f: $r"; return 1; }
