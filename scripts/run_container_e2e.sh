@@ -197,6 +197,11 @@ if [ -n "${CM_SAMPLES:-}" ]; then
   done
   for d in cm-hfs.sparsebundle cm-apfs.sparsebundle; do
     adb -s "$S" shell test -f /sdcard/Download/$d/Info.plist || adb -s "$S" push "$CM_SAMPLES/$d" /sdcard/Download/$d >/dev/null
+    # The Downloads root lists what the media store has indexed. On the OnePlus 7 (Android 11) the
+    # picker showed only bands/ inside a pushed bundle until its files were scanned.
+    for f in Info.plist Info.bckup token lock; do
+      adb -s "$S" shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file:///sdcard/Download/$d/$f" >/dev/null 2>&1
+    done
   done
 fi
 # VeraCrypt's options (OTG Master's fixtures, made by desktop VeraCrypt; docs/TEST_DATA.md): each
