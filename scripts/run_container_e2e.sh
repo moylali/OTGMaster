@@ -774,11 +774,6 @@ protect_case() {
 # with $CM_OTG_ROOT), its containers folder and <file>. With backup, <file> is in a backup folder
 # (containers/<folder>/<file>, given as "<folder>/<file>") and the folder picker the app opens next
 # is accepted.
-# tap_last <pattern>: taps the last node on screen matching <pattern> (tap takes the first).
-tap_last() {
-  local xy; xy=$(dump | grep -oE "$1[^>]*bounds=\"\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]\"" | tail -1 | grep -oE '\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]' \
-    | sed -E 's/\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]/\1 \2 \3 \4/' | awk '{print int(($1+$3)/2), int(($2+$4)/2)}')
-  [ -n "$xy" ] || return 1; adb -s "$S" shell input tap $xy; }
 pick_otg() {
   tap 'content-desc="choose_file"' || return 1; sleep 4
   # The picker reopens where it was: inside containers (it lists apfs.sparsebundle, the first
