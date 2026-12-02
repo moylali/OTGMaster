@@ -19,18 +19,25 @@ cm_front() { adb -s "$S" shell am start -n $CM/.MainActivity >/dev/null 2>&1; sl
 picker_search() {
   local X; X=$(dump)
   echo "$X" | grep -q 'content-desc="Clear query"' && { tap 'content-desc="Clear query"'; sleep 1; adb -s "$S" shell input keyevent KEYCODE_BACK; sleep 1; X=$(dump); }
-  # Only when it is not already there: the Redmi's picker opens at Downloads, and its roots list
-  # then has more than one "Downloads" to hit.
-  if ! echo "$X" | grep -q 'text="Downloads"' && echo "$X" | grep -q 'content-desc="Show roots"'; then
-    tap 'content-desc="Show roots"'; sleep 1; tap_any 'text="Downloads"' 'text="Download"' >/dev/null; sleep 2; X=$(dump)
+  # Three pickers seen. The Pixel's (Android 17) Recent view has "Search this device", which
+  # searches everything. The Redmi's (Android 16) opens at Downloads, whose search covers Download
+  # and its folders. Either can reopen inside a folder, where a search covers that folder only:
+  # then the roots list's Downloads first.
+  if echo "$X" | grep -q 'text="Search this device"'; then tap 'text="Search this device"'; sleep 1; return; fi
+  if ! echo "$X" | grep -q 'text="Downloads"'; then
+    tap 'content-desc="Show roots"'; sleep 2
+    tap 'content-desc="Downloads"' || tap_any 'text="Downloads"' 'text="Download"' >/dev/null; sleep 2; X=$(dump)
+    if echo "$X" | grep -q 'text="Search this device"'; then tap 'text="Search this device"'; sleep 1; return; fi
   fi
-  if echo "$X" | grep -q 'text="Search this device"'; then tap 'text="Search this device"'
-  else tap 'content-desc="Search"'; fi; sleep 1; }
+  tap 'content-desc="Search"'; sleep 1; }
 # swipe_up: scrolls the screen's content up by about 40% of its height; screens differ (the Redmi 4
 # is 1280 pixels tall, so a swipe from y=1800 never touched it).
 swipe_up() {
   local h; h=$(adb -s "$S" shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1 | cut -dx -f2)
   adb -s "$S" shell input swipe 300 $((h * 7 / 10)) 300 $((h * 3 / 10)) 300; }
+# tap_scroll <pattern>: taps it, scrolling down up to 10 times until it is on screen (a folder of
+# many cm-* fixtures runs past a 1280-pixel screen).
+tap_scroll() { local i; for i in $(seq 0 10); do tap "$1" && return 0; swipe_up; sleep 1; done; return 1; }
 pick() {
   tap 'content-desc="choose_file"' || return 1; sleep 4
   picker_search
@@ -106,8 +113,21 @@ pick_folder() {
     local model; model=$(adb -s "$S" shell getprop ro.product.model | tr -d '\r')
     tap_any "text=\"$model\"" 'text="Internal storage"' || return 1; sleep 2
   fi
-  tap 'text="Download"' || return 1; sleep 2
-  tap "text=\"$1\"" || return 1; sleep 2
+  # List view: in grid view the Redmi's names are tiles too small to tap. Each step is given 5 s:
+  # the Redmi (2 GB) takes that long to open a folder.
+  tap 'content-desc="List view"' >/dev/null 2>&1 && sleep 2
+  # Into Download: tapped until its fixtures (cm-*) show, since the Redmi sometimes ignores a tap.
+  # A Download row in the bottom quarter sits under the picker's bottom bar (the Redmi's): one
+  # scroll first, then.
+  local y h; y=$(center "$(dump)" 'text="Download"' | cut -d' ' -f2)
+  h=$(adb -s "$S" shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1 | cut -dx -f2)
+  [ -n "$y" ] && [ "$y" -gt $((h * 3 / 4)) ] && { swipe_up; sleep 1; }
+  local n; for n in 1 2 3; do
+    tap_scroll 'text="Download"' || return 1
+    local w; for w in 1 2 3 4; do sleep 2; on_screen 'text="cm-' && break 2; done
+  done
+  on_screen 'text="cm-' || return 1
+  tap_scroll "text=\"$1\"" || return 1; sleep 5
   tap_any 'text="Use this folder"' 'text="USE THIS FOLDER"' || return 1; sleep 2
   tap_any 'text="Allow"' 'text="ALLOW"' || return 1; sleep 4
   on_screen "text=\"File: $1\""; }
