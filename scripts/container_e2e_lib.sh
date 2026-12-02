@@ -138,7 +138,7 @@ pick_folder() {
   fi
   # List view: in grid view the Redmi's names are tiles too small to tap. Each step is given time:
   # the Redmi (2 GB) takes seconds to open a folder, and sometimes ignores a tap.
-  tap 'content-desc="List view"' >/dev/null 2>&1 && sleep 2
+  tap 'content-desc="List [Vv]iew"' >/dev/null 2>&1 && sleep 2
   local n w; for n in 1 2 3; do
     on_screen "text=\"$2\"" && break
     tap_scroll "text=\"$1\"" || return 1
