@@ -12,12 +12,26 @@ tap() { local xy; xy=$(center "$(dump)" "$1"); [ -n "$xy" ] || return 1; adb -s 
 tap_any() { local p; for p in "$@"; do tap "$p" && return 0; done; echo "none on screen: $*" >&2; return 1; }
 cm_front() { adb -s "$S" shell am start -n $CM/.MainActivity >/dev/null 2>&1; sleep 2; on_screen 'Allow Container Master to send' && tap_any 'text="Allow"' 'text="ALLOW"'; sleep 1; }
 # pick <file name>: Choose a container file, search the picker for it, take it.
+# picker_search: the system file picker reopens in the folder it was last in, and a search there
+# covers that folder only (after the restic case, "Files in cm-restic": every later pick found
+# nothing, on the Pixel 7 Pro and the Redmi 4). So it goes to Downloads, where every fixture is,
+# before searching.
+picker_search() {
+  local X; X=$(dump)
+  echo "$X" | grep -q 'content-desc="Clear query"' && { tap 'content-desc="Clear query"'; sleep 1; adb -s "$S" shell input keyevent KEYCODE_BACK; sleep 1; X=$(dump); }
+  if echo "$X" | grep -q 'content-desc="Show roots"'; then
+    tap 'content-desc="Show roots"'; sleep 1; tap_any 'text="Downloads"' 'text="Download"' >/dev/null; sleep 2; X=$(dump)
+  fi
+  if echo "$X" | grep -q 'text="Search this device"'; then tap 'text="Search this device"'
+  else tap 'content-desc="Search"'; fi; sleep 1; }
+# swipe_up: scrolls the screen's content up by about 40% of its height; screens differ (the Redmi 4
+# is 1280 pixels tall, so a swipe from y=1800 never touched it).
+swipe_up() {
+  local h; h=$(adb -s "$S" shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1 | cut -dx -f2)
+  adb -s "$S" shell input swipe 300 $((h * 7 / 10)) 300 $((h * 3 / 10)) 300; }
 pick() {
   tap 'content-desc="choose_file"' || return 1; sleep 4
-  local X; X=$(dump)
-  if echo "$X" | grep -q 'content-desc="Clear query"'; then tap 'content-desc="Clear query"'
-  elif echo "$X" | grep -q 'text="Search this device"'; then tap 'text="Search this device"'
-  else tap 'content-desc="Search"'; fi; sleep 1
+  picker_search
   adb -s "$S" shell input text "${1%.*}"; adb -s "$S" shell input keyevent KEYCODE_ENTER; sleep 4
   tap "text=\"$1\"" || return 1; sleep 3
   on_screen "text=\"File: $1\""; }
@@ -63,10 +77,7 @@ read_sha() { probe read --es tree "'$1'" --es path "'$2'" | grep -oE '"sha256": 
 # file and hands it to Container Master with ACTION_VIEW, the MIME type and a read grant.
 view_file() {
   adb -s "$S" shell "rm -f $F/result-view.json; am start -W -f 0x18080000 -n app.fayaz.safprobe/.ProbeActivity --es cmd view --es pkg $CM --es mime '$2'" >/dev/null; sleep 4
-  local X; X=$(dump)
-  if echo "$X" | grep -q 'content-desc="Clear query"'; then tap 'content-desc="Clear query"'
-  elif echo "$X" | grep -q 'text="Search this device"'; then tap 'text="Search this device"'
-  else tap 'content-desc="Search"'; fi; sleep 1
+  picker_search
   adb -s "$S" shell input text "${1%.*}"; adb -s "$S" shell input keyevent KEYCODE_ENTER; sleep 4
   tap "text=\"$1\"" || return 1; sleep 4
   adb -s "$S" shell cat $F/result-view.json 2>/dev/null | grep -q '"viewed"'; }
