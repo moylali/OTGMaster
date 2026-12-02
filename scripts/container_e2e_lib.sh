@@ -19,7 +19,9 @@ cm_front() { adb -s "$S" shell am start -n $CM/.MainActivity >/dev/null 2>&1; sl
 picker_search() {
   local X; X=$(dump)
   echo "$X" | grep -q 'content-desc="Clear query"' && { tap 'content-desc="Clear query"'; sleep 1; adb -s "$S" shell input keyevent KEYCODE_BACK; sleep 1; X=$(dump); }
-  if echo "$X" | grep -q 'content-desc="Show roots"'; then
+  # Only when it is not already there: the Redmi's picker opens at Downloads, and its roots list
+  # then has more than one "Downloads" to hit.
+  if ! echo "$X" | grep -q 'text="Downloads"' && echo "$X" | grep -q 'content-desc="Show roots"'; then
     tap 'content-desc="Show roots"'; sleep 1; tap_any 'text="Downloads"' 'text="Download"' >/dev/null; sleep 2; X=$(dump)
   fi
   if echo "$X" | grep -q 'text="Search this device"'; then tap 'text="Search this device"'
