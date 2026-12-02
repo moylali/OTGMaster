@@ -1,5 +1,6 @@
 package app.fayaz.containermaster
 
+import android.os.Environment
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -157,13 +158,36 @@ class MainActivity : FragmentActivity() {
 private val BACKUP_FOLDER_FILES = setOf("config", "Info.plist", "Info.bckup", "token")
 
 /**
- * The folder [file] is in, for the folder picker to start at; null when the provider's document
- * IDs are not paths (the picker then opens where it was last).
+ * Where the folder picker starts for a backup folder whose [file] was chosen: the file's folder
+ * when the document ID says it, else null (the picker opens where it was last).
+ *
+ * Path-shaped IDs (the phone's storage, "primary:Download/cm-restic/config"; OTG Master's drives;
+ * the Downloads root's "raw:/storage/emulated/0/Download/…") give the folder itself. The Downloads
+ * root otherwise hands out MediaStore IDs ("msf:37331", on Android 11, 16 and 17) that hold no path,
+ * and nothing tells an app their folder: MediaStore hides other apps' files from the query,
+ * MediaStore.getMediaUri refuses the Downloads provider, and its findDocumentPath needs
+ * MANAGE_DOCUMENTS. Every file it lists is under Download, so the picker starts there, one tap from
+ * the folder.
  */
 private fun parentFolder(file: Uri): Uri? = runCatching {
     val id = DocumentsContract.getDocumentId(file)
-    if ('/' !in id) null else DocumentsContract.buildDocumentUri(file.authority, id.substringBeforeLast('/'))
+    when {
+        id.startsWith("raw:") -> storageFolder(java.io.File(id.removePrefix("raw:")).parent)
+        '/' in id -> DocumentsContract.buildDocumentUri(file.authority, id.substringBeforeLast('/'))
+        file.authority == "com.android.providers.downloads.documents" ->
+            DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE_DOCUMENTS, "primary:" + Environment.DIRECTORY_DOWNLOADS)
+        else -> null
+    }
 }.getOrNull()
+
+private const val EXTERNAL_STORAGE_DOCUMENTS = "com.android.externalstorage.documents"
+
+/** A raw path under the phone's own storage as that folder's document in the storage provider. */
+private fun storageFolder(path: String?): Uri? {
+    val base = "/storage/emulated/0/"
+    if (path == null || !path.startsWith(base)) return null
+    return DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE_DOCUMENTS, "primary:" + path.removePrefix(base))
+}
 
 private val NO_PASSWORD = setOf(ContainerFormat.ZIP, ContainerFormat.ISO, ContainerFormat.TAR, ContainerFormat.TARGZ)
 
