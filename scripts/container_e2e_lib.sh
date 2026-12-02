@@ -32,9 +32,12 @@ picker_search() {
   tap 'content-desc="Search"'; sleep 1; }
 # swipe_up: scrolls the screen's content up by about 40% of its height; screens differ (the Redmi 4
 # is 1280 pixels tall, so a swipe from y=1800 never touched it).
+# Three quarters of the way across: the Settings panel slides in from the end and is 320 dp wide,
+# so on the Pixel 7 Pro (1440 px at 560 dpi) it starts at x=320, and a swipe left of that lands on
+# the scrim, which closes the panel.
 swipe_up() {
-  local h; h=$(adb -s "$S" shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1 | cut -dx -f2)
-  adb -s "$S" shell input swipe 300 $((h * 7 / 10)) 300 $((h * 3 / 10)) 300; }
+  local wh w h; wh=$(adb -s "$S" shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1); w=${wh%x*}; h=${wh#*x}
+  adb -s "$S" shell input swipe $((w * 3 / 4)) $((h * 7 / 10)) $((w * 3 / 4)) $((h * 3 / 10)) 300; }
 # tap_scroll <pattern>: taps it, scrolling down up to 10 times until it is on screen (a folder of
 # many cm-* fixtures runs past a 1280-pixel screen).
 tap_scroll() { local i; for i in $(seq 0 10); do tap "$1" && return 0; swipe_up; sleep 1; done; return 1; }
