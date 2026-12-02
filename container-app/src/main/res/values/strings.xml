@@ -63,7 +63,10 @@
     <string name="donate_url">https://ko-fi.com/moylali</string>
     <string name="donate_kofi">Support me on Ko-fi</string>
     <string name="support_page_url">https://moylali.github.io/OTGMaster/#support</string>
-    <string name="support_page">More ways to help</string>
+    <string name="donate_thank_you">Thank you</string>
+    <!-- %1$s is support_page_link, which becomes the link to the site's Support section. -->
+    <string name="support_page_text">See more options %1$s</string>
+    <string name="support_page_link">here</string>
     <string name="app_version">App version</string>
     <string name="cd_copy_version">Copy the version</string>
     <string name="read_only_mode">Read-only mode</string>
