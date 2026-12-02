@@ -126,11 +126,13 @@ set_read_only() {
 pick_folder() {
   tap 'content-desc="choose_file"' || return 1; sleep 4
   # The file picker opens at Downloads, or wherever it was last (Recent on the Pixel, a drive's
-  # folder after otg_drive, the folder itself after the same case): unless <folder> or its <file>
-  # is on screen, the Downloads root from the roots list. The roots list is drawn after the folder
-  # it covers, so its Downloads is the last on screen; the first can be the folder's own title.
+  # folder after otg_drive, the folder itself after the same case): unless <folder> is on screen,
+  # as an entry or as the open folder's title, the Downloads root from the roots list. <file>
+  # alone proves nothing: mac_samples' second bundle reopened inside the first, whose Info.plist
+  # matched. The roots list is drawn after the folder it covers, so its Downloads is the last on
+  # screen; the first can be the folder's own title.
   local X; X=$(dump)
-  if ! echo "$X" | grep -q "text=\"$1\"" && ! echo "$X" | grep -q "text=\"$2\""; then
+  if ! echo "$X" | grep -q "text=\"$1\""; then
     tap 'content-desc="Show roots"'; sleep 2
     tap 'content-desc="Downloads"' || tap_last 'text="Downloads"' || tap_last 'text="Download"' || return 1; sleep 3
   fi
