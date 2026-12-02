@@ -121,8 +121,8 @@ set_read_only() {
   [ "$on" = "$1" ] || tap 'content-desc="read_only_mode"'; sleep 1
   setting_close; }
 # pick_folder <folder> <file>: a backup is opened by choosing a file in it (Choose a file, then
-# Downloads, <folder>, <file>). The app then opens the folder picker at that folder: use it and
-# allow access.
+# Downloads, <folder>, <file>). The app then opens the folder picker at that folder, or at Download
+# when the file's ID does not say which folder: use the folder and allow access.
 pick_folder() {
   tap 'content-desc="choose_file"' || return 1; sleep 4
   # The file picker opens at Downloads, or wherever it was last (Recent on the Pixel, a drive's
@@ -143,6 +143,10 @@ pick_folder() {
     for w in 1 2 3 4; do sleep 2; on_screen "text=\"$2\"" && break 2; done
   done
   tap_scroll "text=\"$2\"" || return 1; sleep 5
+  # The folder picker starts in the folder when the file's document ID names it, and in Download
+  # when it does not (the Downloads root's msf: IDs): then the folder is one tap further. Inside
+  # it, its files show, greyed.
+  on_screen "text=\"$2\"" || { tap_scroll "text=\"$1\"" || return 1; sleep 4; }
   tap_any 'text="Use this folder"' 'text="USE THIS FOLDER"' || return 1; sleep 2
   tap_any 'text="Allow"' 'text="ALLOW"' || return 1; sleep 4
   on_screen "text=\"File: $1\""; }
