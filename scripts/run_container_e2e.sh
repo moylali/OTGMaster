@@ -884,7 +884,12 @@ case_screen_settings() {
   # Each row opens its dialog: the controls are in there.
   for d in "remember:remember_passwords forget_passwords" "donate:donate_kofi donate_support_link" "idle:idle_15 idle_0" "read_only:read_only_mode" "screen_off:lock_on_screen_off"; do
     tap "content-desc=\"settings_row_${d%%:*}\"" || { fail "could not open ${d%%:*}"; tap 'content-desc="close_settings"'; return 1; }; sleep 1; X=$(dump)
-    local c; for c in ${d#*:}; do echo "$X" | grep -q "content-desc=\"$c\"" || { fail "the ${d%%:*} dialog has no $c"; tap 'content-desc="settings_dialog_close"'; tap 'content-desc="close_settings"'; return 1; }; done
+    # Ko-fi's button and the support sentence carry their name as a test tag, as in OTG Master.
+    local c; for c in ${d#*:}; do echo "$X" | grep -qE "(content-desc|resource-id)=\"$c\"" || { fail "the ${d%%:*} dialog has no $c"; tap 'content-desc="settings_dialog_close"'; tap 'content-desc="close_settings"'; return 1; }; done
+    if [ "${d%%:*}" = donate ]; then
+      echo "$X" | grep -q 'content-desc="Support me on Ko-fi"' && echo "$X" | grep -q 'text="See more options here"' && echo "$X" | grep -q 'text="Thank you"' \
+        || { fail "the donate dialog is not OTG Master's: Ko-fi button, See more options here, Thank you"; tap 'content-desc="settings_dialog_close"'; tap 'content-desc="close_settings"'; return 1; }
+    fi
     tap 'content-desc="settings_dialog_close"'; sleep 1
   done
   tap 'content-desc="close_settings"'

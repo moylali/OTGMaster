@@ -1,5 +1,15 @@
 package app.fayaz.containermaster
 
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.style.TextDecoration
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -579,13 +589,32 @@ private fun Screen(theme: String, incoming: Uri?, onIncomingTaken: () -> Unit, o
             val donateUrl = stringResource(R.string.donate_url)
             val supportUrl = stringResource(R.string.support_page_url)
             SettingsDialogRow("donate", stringResource(R.string.donate_title), stringResource(R.string.donate_summary)) {
-                Text(stringResource(R.string.donate_summary), style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { uriHandler.openUri(donateUrl) }, modifier = Modifier.desc("donate_kofi")) {
-                    Text(stringResource(R.string.donate_kofi))
-                }
-                TextButton(onClick = { uriHandler.openUri(supportUrl) }, modifier = Modifier.desc("donate_support_link")) {
-                    Text(stringResource(R.string.support_page))
-                }
+                // As OTG Master's: Ko-fi's own button, a sentence linking the site's Support section, and thanks.
+                Image(
+                    painter = painterResource(R.drawable.kofi_button),
+                    contentDescription = stringResource(R.string.donate_kofi),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp).height(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button) { uriHandler.openUri(donateUrl) }
+                        .testTag("donate_kofi"),
+                )
+                val linkWord = stringResource(R.string.support_page_link)
+                val sentence = stringResource(R.string.support_page_text, linkWord)
+                val linkAt = sentence.indexOf(linkWord)
+                val linkColor = MaterialTheme.colorScheme.primary
+                Text(
+                    buildAnnotatedString {
+                        append(sentence)
+                        if (linkAt >= 0) addLink(
+                            LinkAnnotation.Url(supportUrl, TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline))),
+                            linkAt, linkAt + linkWord.length,
+                        )
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).testTag("donate_support_link"),
+                )
+                Text(stringResource(R.string.donate_thank_you), style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
             }
         }
     }
