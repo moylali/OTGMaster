@@ -71,11 +71,13 @@ clear_field() { adb -s "$S" shell input keyevent KEYCODE_MOVE_END; adb -s "$S" s
 # await_result <seconds>: after Unlock, prints "message: <text>" (refused) or "opened <id>" when the
 # Open containers panel slides in, as the app does after an open. Not "the chosen file is gone": on
 # the Redmi 4's 1280-pixel screen, with More options open, that line is scrolled off while the form
-# waits, and a refusal read as "opened ".
+# waits, and a refusal read as "opened ". The message itself is drawn below the Unlock button, so on
+# that screen it can be off the bottom too: every 5 s without a result the form scrolls down.
 await_result() {
   local X i; for i in $(seq 1 "$1"); do sleep 1; X=$(dump)
     echo "$X" | grep -q 'content-desc="message"' && break
-    echo "$X" | grep -q 'content-desc="close_open_containers"' && break; done
+    echo "$X" | grep -q 'content-desc="close_open_containers"' && break
+    [ $((i % 5)) = 0 ] && swipe_up; done
   if echo "$X" | grep -q 'content-desc="message"'; then
     echo "message: $(echo "$X" | grep -oE 'text="[^"]*"[^>]*content-desc="message"' | sed -E 's/text="([^"]*)".*/\1/')"
   elif echo "$X" | grep -q 'content-desc="close_open_containers"'; then echo "opened $(open_ids | tail -1)"
