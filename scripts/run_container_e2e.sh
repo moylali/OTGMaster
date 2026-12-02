@@ -690,12 +690,7 @@ vc_form() {
 # vc_unlock: taps Unlock and prints "opened <id>" or "message: <text>", as unlock does.
 vc_unlock() {
   tap_down 'content-desc="unlock"' || { echo "message: no Unlock"; return 1; }
-  local X i; for i in $(seq 1 180); do sleep 1; X=$(dump)
-    echo "$X" | grep -q 'content-desc="message"' && break
-    echo "$X" | grep -q 'content-desc="chosen_file"' || break; done
-  if echo "$X" | grep -q 'content-desc="message"'; then
-    echo "message: $(echo "$X" | grep -oE 'text="[^"]*"[^>]*content-desc="message"' | sed -E 's/text="([^"]*)".*/\1/')"
-  else echo "opened $(open_ids | tail -1)"; fi; }
+  await_result 180; }
 
 # vc_option_case <case> [backup]: the option must decrypt the volume. A FAT16 fixture proves it by
 # reaching "FAT16 is not supported"; the others open and flower.jpg reads by SHA-256.
@@ -780,7 +775,7 @@ protect_case() {
 # (containers/<folder>/<file>, given as "<folder>/<file>") and the folder picker the app opens next
 # is accepted.
 pick_otg() {
-  tap 'content-desc="choose_file"' || return 1; sleep 4
+  choose || return 1; sleep 4
   # The picker reopens where it was: inside containers (it lists apfs.sparsebundle, the first
   # fixture), at the drive's root (it lists containers), in Recent (the drive is among "Browse
   # files in other apps"), or elsewhere: then the roots list. The drive's name is tapped where it

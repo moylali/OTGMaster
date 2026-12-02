@@ -52,8 +52,14 @@ swipe_up() {
 # tap_scroll <pattern>: taps it, scrolling down up to 10 times until it is on screen (a folder of
 # many cm-* fixtures runs past a 1280-pixel screen).
 tap_scroll() { local i; for i in $(seq 0 10); do tap "$1" && return 0; swipe_up; sleep 1; done; return 1; }
+# choose: taps Choose a file. A VeraCrypt case leaves its form scrolled down with More options open,
+# and the button above the screen: then the form is swiped back down to it first.
+swipe_down() {
+  local wh w h; wh=$(adb -s "$S" shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1); w=${wh%x*}; h=${wh#*x}
+  adb -s "$S" shell input swipe $((w * 3 / 4)) $((h * 3 / 10)) $((w * 3 / 4)) $((h * 7 / 10)) 300; }
+choose() { local i; for i in 0 1 2 3 4 5; do tap 'content-desc="choose_file"' && return 0; swipe_down; sleep 1; done; return 1; }
 pick() {
-  tap 'content-desc="choose_file"' || return 1; sleep 4
+  choose || return 1; sleep 4
   picker_search
   adb -s "$S" shell input text "${1%.*}"; adb -s "$S" shell input keyevent KEYCODE_ENTER; sleep 4
   tap "text=\"$1\"" || return 1; sleep 3
@@ -62,6 +68,18 @@ pick() {
 # clear_field: empties the focused field (end of text, then 64 deletes); the form keeps what was
 # typed after a refused unlock, and typing after it made the next case's password wrong.
 clear_field() { adb -s "$S" shell input keyevent KEYCODE_MOVE_END; adb -s "$S" shell input keyevent $(printf '67 %.0s' $(seq 64)); }
+# await_result <seconds>: after Unlock, prints "message: <text>" (refused) or "opened <id>" when the
+# Open containers panel slides in, as the app does after an open. Not "the chosen file is gone": on
+# the Redmi 4's 1280-pixel screen, with More options open, that line is scrolled off while the form
+# waits, and a refusal read as "opened ".
+await_result() {
+  local X i; for i in $(seq 1 "$1"); do sleep 1; X=$(dump)
+    echo "$X" | grep -q 'content-desc="message"' && break
+    echo "$X" | grep -q 'content-desc="close_open_containers"' && break; done
+  if echo "$X" | grep -q 'content-desc="message"'; then
+    echo "message: $(echo "$X" | grep -oE 'text="[^"]*"[^>]*content-desc="message"' | sed -E 's/text="([^"]*)".*/\1/')"
+  elif echo "$X" | grep -q 'content-desc="close_open_containers"'; then echo "opened $(open_ids | tail -1)"
+  else echo "no message and no open after $1 s"; fi; }
 unlock() {
   tap 'content-desc="password"'; sleep 1; clear_field; [ -n "$1" ] && adb -s "$S" shell input text "$1"; adb -s "$S" shell input keyevent KEYCODE_BACK; sleep 1
   # LUKS, ZIP and AES Crypt have no PIM field. A BACK with no keyboard up leaves the screen.
@@ -71,13 +89,7 @@ unlock() {
     adb -s "$S" shell input keyevent KEYCODE_BACK; sleep 1
   fi
   tap 'content-desc="unlock"' || return 1
-  # Done when a message shows (refused) or the form clears the chosen file (opened).
-  local X i; for i in $(seq 1 120); do sleep 1; X=$(dump)
-    echo "$X" | grep -q 'content-desc="message"' && break
-    echo "$X" | grep -q 'content-desc="chosen_file"' || break; done
-  if echo "$X" | grep -q 'content-desc="message"'; then
-    echo "message: $(echo "$X" | grep -oE 'text="[^"]*"[^>]*content-desc="message"' | sed -E 's/text="([^"]*)".*/\1/')"
-  else echo "opened $(open_ids | tail -1)"; fi; }
+  await_result 120; }
 # The open containers are in the panel behind the top bar's icon, as OTG Master's drives are.
 # A mount opens the panel by itself, as OTG Master's slider does; tapping the icon then would hit the scrim.
 panel_open() { cm_front; on_screen 'content-desc="close_open_containers"' || tap 'content-desc="open_containers"'; sleep 1; }
@@ -124,7 +136,7 @@ set_read_only() {
 # Downloads, <folder>, <file>). The app then opens the folder picker at that folder, or at Download
 # when the file's ID does not say which folder: use the folder and allow access.
 pick_folder() {
-  tap 'content-desc="choose_file"' || return 1; sleep 4
+  choose || return 1; sleep 4
   # The file picker opens at Downloads, or wherever it was last (Recent on the Pixel, a drive's
   # folder after otg_drive, the folder itself after the same case): unless <folder> is on screen,
   # as an entry or as the open folder's title, the Downloads root from the roots list. <file>
