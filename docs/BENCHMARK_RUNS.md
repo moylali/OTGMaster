@@ -33,6 +33,23 @@ to a row here.
 
 ---
 
+## Commit hashes after the merge of #253
+
+#253 (HFS+ and HFSX, read-only, in both apps) was rebase-merged; the tree at `c237c1c` is the PR
+head's. Its E2E reports name `14d2eb1`.
+
+| In the PR | On `main` | |
+|---|---|---|
+| `135bddf` | `5ed9cf5` | vendor: libfshfs ccf175d (release 20260922), read-only HFS+ and HFSX |
+| `29d623b` | `d184dde` | feat: Mac drives and disk images formatted HFS+ open read-only |
+| `efdfebe` | `8d46667` | fix(hfs): HFS+'s own folders are hidden at the root, as Finder hides them |
+| `56e1bde` | `14307fd` | fix(hfs): a disk image is taken for HFS+ only on a plausible volume header; the Mac samples as an E2E case |
+| `d079be5` | `857f784` | docs: #250's hash table |
+| `65b894f` | `82a698d` | test(container): the E2E picker searches from Downloads, scrolls by the screen's height, and reads all of the Mac samples' checksums |
+| `1cb06b1` | `93b5f04` | test(container): the picker goes to Downloads only when it is not there already |
+| `4bcab46` | `416280d` | test(container): the picker helpers work on the Pixel 7 Pro's and the Redmi 4's pickers alike |
+| `14d2eb1` | `c237c1c` | test(container): swipe_up scrolls inside the Settings panel on wide screens |
+
 ## Commit hashes after the merge of #250
 
 #250 (raw disk images in Container Master, F20) was rebase-merged; the tree at `4acd931` is the
