@@ -874,11 +874,13 @@ case_screen_settings() {
   panel_open; on_screen 'text="Mounted containers"' || { fail "the panel is not called Mounted containers"; panel_close; return 1; }; panel_close
   tap 'content-desc="settings"' || { fail "no Settings"; return 1; }; sleep 1; X=$(dump)
   # One row per setting, as in OTG Master; scrolled down to when needed.
-  local d; for d in theme idle screen_off read_only remember report_issue version donate; do
+  local d; for d in theme idle screen_off read_only remember version donate; do
     echo "$X" | grep -q "content-desc=\"settings_row_$d\"" || { swipe_up; sleep 1; X=$(dump); }
     echo "$X" | grep -q "content-desc=\"settings_row_$d\"" || { fail "Settings has no $d row"; tap 'content-desc="close_settings"'; return 1; }
   done
   echo "$X" | grep -q "text=\"Version [^\"]*$APK_COMMIT\"" || { fail "the version row does not name $APK_COMMIT"; tap 'content-desc="close_settings"'; return 1; }
+  # Report issue sits above the log, as in OTG Master, and not in Settings as well.
+  echo "$X" | grep -q 'content-desc="settings_row_report_issue"' && { fail "Settings still has a Report issue row"; tap 'content-desc="close_settings"'; return 1; }
   # Each row opens its dialog: the controls are in there.
   for d in "remember:remember_passwords forget_passwords" "donate:donate_kofi donate_support_link" "idle:idle_15 idle_0" "read_only:read_only_mode" "screen_off:lock_on_screen_off"; do
     tap "content-desc=\"settings_row_${d%%:*}\"" || { fail "could not open ${d%%:*}"; tap 'content-desc="close_settings"'; return 1; }; sleep 1; X=$(dump)
