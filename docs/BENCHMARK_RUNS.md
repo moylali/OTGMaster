@@ -33,6 +33,30 @@ to a row here.
 
 ---
 
+## Commit hashes after the merge of #261
+
+#261 (new icons, Container Master's one-button UI and VeraCrypt parity) was rebase-merged; the
+tree at `48ea90a` is the PR head's. Its E2E reports name `ec704ff`.
+
+| In the PR | On `main` | |
+|---|---|---|
+| `1d995df` | `5a92026` | feat: new icons for both apps on OTG Master's purple, without the padlock |
+| `02647ff` | `6145202` | feat(container): one Choose a file button, and Settings as OTG Master's rows and dialogs |
+| `0fa80e3` | `01d417c` | fix(container): .tgz files offer Container Master under Open with |
+| `aa03115` | `91dccb0` | feat(container): an info icon beside Choose a file lists what opens, and which file to choose in a backup folder |
+| `991b864` | `21f3d97` | feat(container): VeraCrypt in Container Master at parity with OTG Master: ciphers, hashes, keyfiles, hidden volumes, protection, backup header |
+| `0b47493` | `3cb2556` | test(container): every kind of container opens from a USB drive OTG Master has unlocked |
+| `7126447` | `5a29ccf` | fix(container): Report issue only above the log, as in OTG Master |
+| `a9c0b62` | `29d02b3` | fix(container): the Donate dialog is OTG Master's |
+| `dc07820` | `912d98a` | fix: the HFS+ merge's changelog under 500 characters; mac_samples picks a sparse bundle by its Info.plist |
+| `d068ca6` | `23aee2b` | docs: #253's hash table |
+| `c83ba9a` | `2037f01` | test(container): pick_folder opens Downloads only when it is not there; a picker left open is closed |
+| `2057f14` | `d05ae16` | fix(container): a backup chosen from Downloads opens the folder picker in Download |
+| `29a526a` | `331a354` | test(container): pick_folder navigates unless the folder itself is on screen |
+| `de5bad7` | `961b947` | test(container): the picker's List View button is found in either case; pushed sparse bundles are media-scanned |
+| `cd6ed10` | `e2429ee` | test(container): picks scroll back to Choose a file; an unlock waits for the Open containers panel |
+| `ec704ff` | `48ea90a` | test(container): await_result scrolls down to a message below the screen |
+
 ## Commit hashes after the merge of #253
 
 #253 (HFS+ and HFSX, read-only, in both apps) was rebase-merged; the tree at `c237c1c` is the PR
