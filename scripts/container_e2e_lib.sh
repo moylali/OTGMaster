@@ -58,6 +58,12 @@ swipe_down() {
   local wh w h; wh=$(adb -s "$S" shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1); w=${wh%x*}; h=${wh#*x}
   adb -s "$S" shell input swipe $((w * 3 / 4)) $((h * 3 / 10)) $((w * 3 / 4)) $((h * 7 / 10)) 300; }
 choose() { local i; for i in 0 1 2 3 4 5; do tap 'content-desc="choose_file"' && return 0; swipe_down; sleep 1; done; return 1; }
+# media_scan <folder in Download>: asks the media store to index the folder's files (not its
+# subfolders' contents; the picker needs only the file a case chooses, at the top).
+media_scan() {
+  local f; for f in $(adb -s "$S" shell "ls /sdcard/Download/$1" | tr -d '\r'); do
+    adb -s "$S" shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file:///sdcard/Download/$1/$f" >/dev/null 2>&1
+  done; }
 pick() {
   choose || return 1; sleep 4
   picker_search

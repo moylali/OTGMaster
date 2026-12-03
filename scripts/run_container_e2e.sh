@@ -160,6 +160,10 @@ done
 # The restic repository is a folder: pushed whole when it is not there.
 adb -s "$S" shell test -f /sdcard/Download/cm-restic/config || adb -s "$S" push testdata-container/restic /sdcard/Download/cm-restic >/dev/null
 adb -s "$S" shell test -f /sdcard/Download/cm-sparse.sparsebundle/Info.plist || adb -s "$S" push testdata-container/sparse/cm-sparse.sparsebundle /sdcard/Download/cm-sparse.sparsebundle >/dev/null
+# The picker's Downloads view lists only what the media store has indexed, and a file adb push
+# copies is not indexed until scanned (a file a user downloads is): on the Android 14 emulator the
+# view listed cm-restic's folders but not its config, and restic_read and sparsebundle_read failed.
+media_scan cm-restic; media_scan cm-sparse.sparsebundle
 # Version 3 (AES Crypt 4). hello.txt.aes is aescrypt.com's own hello_world.txt, written by
 # aescrypt_cli 4.0.0.0 ("Hello, World!\n" under "apples"): a writer this project did not make.
 # flower-v3.jpg.aes is flower.jpg in the same layout, by the Python below, for a file of many blocks.
@@ -197,11 +201,8 @@ if [ -n "${CM_SAMPLES:-}" ]; then
   done
   for d in cm-hfs.sparsebundle cm-apfs.sparsebundle; do
     adb -s "$S" shell test -f /sdcard/Download/$d/Info.plist || adb -s "$S" push "$CM_SAMPLES/$d" /sdcard/Download/$d >/dev/null
-    # The Downloads root lists what the media store has indexed. On the OnePlus 7 (Android 11) the
-    # picker showed only bands/ inside a pushed bundle until its files were scanned.
-    for f in Info.plist Info.bckup token lock; do
-      adb -s "$S" shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file:///sdcard/Download/$d/$f" >/dev/null 2>&1
-    done
+    # On the OnePlus 7 the picker showed only bands/ inside a pushed bundle until it was scanned.
+    media_scan $d
   done
 fi
 # VeraCrypt's options (OTG Master's fixtures, made by desktop VeraCrypt; docs/TEST_DATA.md): each
