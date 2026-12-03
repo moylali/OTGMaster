@@ -154,3 +154,23 @@ No failure was in the app.
 The parallel OTG Master E2E ran on `ec704ff` on three emulators: 174 of 174 passed, with one flaky
 case (`report_issue`, GitHub search indexing latency; it passed on retry). The full report header
 and summary are in #261's description.
+
+## Changes on main after this report
+
+Two PRs merged after the report, before any tag. Neither changes app source, resources or
+manifests:
+
+- **#265** (`bf47177`): the container E2E scans every folder it pushes into the media store, the
+  fix for the emulator's two picker failures above. On its head, the emulator, booted with an empty
+  Download, passed 62 cases with none failed, including `restic_read` and `sparsebundle_read`. The
+  Pixel 7 Pro passed 61 with none failed. The OnePlus 7 passed 61 and failed `otg_drive`, because
+  OTG Master was no longer serving the SanDisk stick; the case does not depend on the change.
+  OTG Master's E2E passed 174 of 174.
+- **#267** (`46a3880`): OTG Master's module moves from `app/` to `otg-app/`, with `app` as a
+  symlink. The Gradle module, package and every source file are unchanged; only the folder,
+  `settings.gradle.kts`, path references in CI and scripts, and comments differ
+  (`git diff -M ec704ff 46a3880` outside docs, scripts and store images: 148 files, nearly all pure renames, 24 lines added and 17 removed).
+  On its head, OTG Master's E2E passed 174 of 174 (`m_luks2_4k_ntfs` flaky: a UiAutomator
+  `StaleObjectException`, passed on retry). The OnePlus 7 passed 61 container cases with none
+  failed. The Pixel 7 Pro passed 60 and failed `mac_samples` at a picker step; rerun alone, it
+  passed.
