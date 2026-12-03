@@ -42,7 +42,7 @@ device **every time**, whether or not it looks current.
 ```sh
 git status --porcelain                                  # must be empty
 ./gradlew :app:assembleBenchmark -q
-$ADB -s $A install -r app/build/outputs/apk/benchmark/app-benchmark.apk
+$ADB -s $A install -r otg-app/build/outputs/apk/benchmark/app-benchmark.apk
 ```
 
 It installs beside the store app and leaves it alone. A signature mismatch

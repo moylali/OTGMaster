@@ -19,7 +19,7 @@ set(ENABLE_PROGRAMS OFF CACHE BOOL "Disable mbedtls programs" FORCE)
 add_subdirectory(mbedtls)
 
 # libexfat I/O instrumentation. Enabled from the debug build type only
-# (app/build.gradle.kts). io.c holds the counters and ExFatNative.cpp exports
+# (otg-app/build.gradle.kts). io.c holds the counters and ExFatNative.cpp exports
 # them over JNI, so the definition has to reach BOTH targets.
 option(OTG_IO_STATS "Compile libexfat pread/pwrite counters (debug only)" OFF)
 if(OTG_IO_STATS)

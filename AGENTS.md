@@ -9,7 +9,7 @@ These apply to every commit, without being asked.
 
 1. **Update the Fastlane changelog with each commit.** The file is
    `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt`, where
-   `versionCode` is the current value in `app/build.gradle.kts`. It accumulates
+   `versionCode` is the current value in `otg-app/build.gradle.kts`. It accumulates
    **all user-facing changes since the last tagged commit**, not just the change
    being committed, so each commit rewrites the whole file rather than appending
    one line. Check `git log <last-tag>..HEAD` to rebuild it.
@@ -21,7 +21,9 @@ These apply to every commit, without being asked.
    Play would have shown it against a build that did not contain any of it. Before
    editing a changelog, confirm the current `versionCode` is higher than the one the
    last tag was built with:
-   `git show $(git describe --tags --abbrev=0 --match 'v[0-9]*'):app/build.gradle.kts | grep versionCode`.
+   `git show $(git describe --tags --abbrev=0 --match 'v[0-9]*'):otg-app/build.gradle.kts | grep versionCode`
+   (a tag made before the module moved to `otg-app/` has it at `app/build.gradle.kts`; in git,
+   `app` is now a symlink, which `git show` does not follow).
    The `--match` keeps the lookup on OTG Master's own `vX.Y.Z` tags once another
    product's tags share the repository.
 
@@ -129,10 +131,10 @@ These apply to every commit, without being asked.
 
    Any other change runs the tests: the E2E run above, plus the physical-device
    rule under "Benchmarking and verification" where it applies. That covers
-   app code (`app/src/main`, native code, Gradle and ProGuard files), test
+   app code (`otg-app/src/main`, native code, Gradle and ProGuard files), test
    code (unit tests, `androidTest`, the `scripts/run_e2e_*.sh` runners, CI
    workflows), test data and the scripts that make it, and benchmark code
-   (`app/src/debug/…/bench/`, `scripts/run_benchmark.sh`). One code file in an
+   (`otg-app/src/debug/…/bench/`, `scripts/run_benchmark.sh`). One code file in an
    otherwise docs-only PR means the whole PR runs the tests. Decide from
    `git diff --name-only origin/main...HEAD`, not from memory of what changed.
 
@@ -152,7 +154,7 @@ has its own version, release notes, listing and tags:
 
 | | OTG Master | Container Master |
 |---|---|---|
-| Version | `app/build.gradle.kts` | `container-app/build.gradle.kts` |
+| Version | `otg-app/build.gradle.kts` | `container-app/build.gradle.kts` |
 | Fastlane (F-Droid) | `fastlane/metadata/android/en-US/` | `container-app/fastlane/metadata/android/en-US/` |
 | Play notes | `distribution/whatsnew/whatsnew-en-US` | `container-app/distribution/whatsnew/whatsnew-en-US` |
 | Release tags | `vX.Y.Z` | `container-vX.Y.Z` |

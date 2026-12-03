@@ -1,6 +1,6 @@
 /*
  * libexfat I/O counters, compiled only when OTG_IO_STATS is defined — set from
- * the debug build type in app/build.gradle.kts.
+ * the debug build type in otg-app/build.gradle.kts.
  *
  * The counters live in io.c, next to the pread/pwrite hooks. The JNI accessors
  * live in ExFatNative.cpp instead, because io.c is compiled into the `exfat`

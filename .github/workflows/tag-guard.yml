@@ -61,7 +61,7 @@ jobs:
               expected="${tag#container-v}"
               ;;
             v*.*.*)
-              gradle=app/build.gradle.kts
+              gradle=otg-app/build.gradle.kts
               expected="${tag#v}"
               ;;
             *)

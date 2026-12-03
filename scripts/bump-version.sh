@@ -2,7 +2,7 @@
 # Bumps the app version ahead of cutting a release.
 #
 # versionCode is auto-incremented by 1 (it only needs to be unique and increasing,
-# never reused or recomputed — see app/build.gradle.kts for why this is a static
+# never reused or recomputed — see otg-app/build.gradle.kts for why this is a static
 # literal rather than computed at build time).
 # versionName is a semantic version string you choose, since the major/minor/patch
 # decision is a judgment call this script shouldn't make for you.
@@ -13,8 +13,8 @@
 set -euo pipefail
 
 # --container bumps Container Master (container-app/, tags container-vX.Y.Z) instead of
-# OTG Master (app/, tags vX.Y.Z); each app keeps its own versionCode sequence.
-module=app; tag_prefix=v
+# OTG Master (otg-app/, tags vX.Y.Z); each app keeps its own versionCode sequence.
+module=otg-app; tag_prefix=v
 if [ "${1:-}" = "--container" ]; then module=container-app; tag_prefix=container-v; shift; fi
 
 if [ $# -ne 1 ]; then
