@@ -33,6 +33,18 @@ to a row here.
 
 ---
 
+## Commit hashes after the merges of #263, #265 and #267
+
+Each was rebase-merged. #263's tree at `84bbc4a` is its PR head's. #265's tree at `bf47177` is
+its PR head's. #267 was rebased onto #265, which it does not touch (#265 changed only the two
+container E2E scripts); its E2E reports name `2d5a56b`.
+
+| In the PR | On `main` | |
+|---|---|---|
+| `e1c9645` | `84bbc4a` | docs: container-v0.1.0 regression report on four devices; #262's hash table |
+| `f137ed4` | `bf47177` | test(container): every folder the E2E pushes is media-scanned |
+| `2d5a56b` | `46a3880` | refactor: OTG Master's module moves to otg-app/, with app as a symlink to it |
+
 ## Commit hashes after the merge of #262
 
 #262 (Container Master store screenshots, #261's hash table) was rebase-merged; the tree at
