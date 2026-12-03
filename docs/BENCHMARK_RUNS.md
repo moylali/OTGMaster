@@ -33,6 +33,17 @@ to a row here.
 
 ---
 
+## Commit hashes after the merge of #262
+
+#262 (Container Master store screenshots, #261's hash table) was rebase-merged; the tree at
+`e1c4a75` is the PR head's. The emulator run in `docs/test-reports/container-v0.1.0.md` names
+`5675c07`.
+
+| In the PR | On `main` | |
+|---|---|---|
+| `6ce9e9c` | `4bd8754` | docs: #261's hash table |
+| `5675c07` | `e1c4a75` | store: Container Master's first phone screenshots |
+
 ## Commit hashes after the merge of #261
 
 #261 (new icons, Container Master's one-button UI and VeraCrypt parity) was rebase-merged; the
