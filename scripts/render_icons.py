@@ -29,7 +29,7 @@ DARK, MID, LIGHT, LINES, HOLE = "#3D4247", "#5A6168", "#D7DCE0", "#9AA1A8", "#22
 # None leaves it out.
 APPS = {
     "app": {
-        "res": "app/src/main/res",
+        "res": "otg-app/src/main/res",
         "store": "fastlane/metadata/android/en-US/images/icon.png",
         "what": "OTG Master's launcher icon: a USB-C flash drive seen from above, plug up, running off the bottom",
         "feature": ("OTG Master", ["Open USB drives on Android,", "encrypted or not. No root needed."]),

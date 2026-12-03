@@ -332,8 +332,8 @@ fi
 
 # Install APKs once
 echo "Installing App and Test APK..."
-$CMD_ADB -s $SERIAL install -t "app/build/outputs/apk/$E2E_BUILD_TYPE/app-$E2E_BUILD_TYPE.apk"
-$CMD_ADB -s $SERIAL install -t "app/build/outputs/apk/androidTest/$E2E_BUILD_TYPE/app-$E2E_BUILD_TYPE-androidTest.apk"
+$CMD_ADB -s $SERIAL install -t "otg-app/build/outputs/apk/$E2E_BUILD_TYPE/app-$E2E_BUILD_TYPE.apk"
+$CMD_ADB -s $SERIAL install -t "otg-app/build/outputs/apk/androidTest/$E2E_BUILD_TYPE/app-$E2E_BUILD_TYPE-androidTest.apk"
 # The app asks for notification permission at its first mount (MountedDriveService); a
 # prompt over the UI would sit in front of everything the tests tap. Granted up front, so
 # no prompt; harmless below Android 13, where the permission does not exist.
@@ -342,7 +342,7 @@ $CMD_ADB -s $SERIAL shell pm grant app.fayaz.otgmaster android.permission.POST_N
 echo "Starting E2E Tests..."
 
 # Collect version/commit info for the report
-APP_VERSION=$(grep 'versionName' app/build.gradle.kts 2>/dev/null | head -1 | grep -o '"[^"]*"' | tr -d '"' || echo "unknown")
+APP_VERSION=$(grep 'versionName' otg-app/build.gradle.kts 2>/dev/null | head -1 | grep -o '"[^"]*"' | tr -d '"' || echo "unknown")
 # The AVD's system image, e.g. android-34/google_apis/x86_64.
 AVD_IMAGE=$(sed -n 's|^image.sysdir.1=system-images/||p' "${ANDROID_AVD_HOME:-$HOME/.android/avd}/$AVD_NAME.avd/config.ini" 2>/dev/null | sed 's|/$||')
 RUN_DATE=$(date '+%Y-%m-%d %H:%M:%S')

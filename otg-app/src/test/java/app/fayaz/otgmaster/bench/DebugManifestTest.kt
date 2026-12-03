@@ -15,7 +15,7 @@ import javax.xml.parsers.DocumentBuilderFactory
  */
 class DebugManifestTest {
     private val manifest: File = generateSequence(File("").absoluteFile) { it.parentFile }
-        .map { File(it, "app/src/debug/AndroidManifest.xml") }.first { it.exists() }
+        .map { File(it, "otg-app/src/debug/AndroidManifest.xml") }.first { it.exists() }
 
     @Test fun `every exported receiver requires the DUMP permission`() {
         val doc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }

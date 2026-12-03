@@ -1,7 +1,7 @@
 # Builds a signed release APK and AAB and publishes them as a GitHub Release whenever a
 # tag matching v*.*.* is pushed. Before tagging, bump the version first:
 #   scripts/bump-version.sh <new-version-name>
-#   git add app/build.gradle.kts && git commit -m "chore: bump version to ..."
+#   git add otg-app/build.gradle.kts && git commit -m "chore: bump version to ..."
 #   git tag v0.2.3 && git push origin main v0.2.3
 #
 # Requires these repository secrets to be set under Settings > Secrets and
@@ -73,7 +73,7 @@ jobs:
 
       - name: Verify signing key matches F-Droid
         run: |
-          APK_PATH=$(find app/build/outputs/apk/release/ -name "*.apk" | head -n 1)
+          APK_PATH=$(find otg-app/build/outputs/apk/release/ -name "*.apk" | head -n 1)
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
           CERT_SHA256=$("$APKSIGNER" verify --print-certs "$APK_PATH" | grep -i 'SHA-256 digest:' | awk '{print $NF}' | tr '[:upper:]' '[:lower:]' | head -n 1)
           EXPECTED_SHA256="fa2a19b4549dae6c8f71362a0d74be396beda870d9c6fee327ee290976388f3a"
@@ -91,14 +91,14 @@ jobs:
       # with this file (`retrace mapping-<tag>.txt trace.txt`). Play reads its own copy
       # from inside the AAB.
       - name: Name the R8 mapping after the tag
-        run: cp app/build/outputs/mapping/release/mapping.txt "mapping-${GITHUB_REF_NAME}.txt"
+        run: cp otg-app/build/outputs/mapping/release/mapping.txt "mapping-${GITHUB_REF_NAME}.txt"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/bundle/release/*.aab
+            otg-app/build/outputs/apk/release/*.apk
+            otg-app/build/outputs/bundle/release/*.aab
             mapping-*.txt
           generate_release_notes: true
 
@@ -107,7 +107,7 @@ jobs:
         with:
           serviceAccountJsonPlainText: ${{ secrets.SERVICE_ACCOUNT_JSON }}
           packageName: app.fayaz.otgmaster
-          releaseFiles: app/build/outputs/bundle/release/*.aab
+          releaseFiles: otg-app/build/outputs/bundle/release/*.aab
           track: internal
           status: completed
           # Play was previously uploaded with no release notes at all, so they had to
