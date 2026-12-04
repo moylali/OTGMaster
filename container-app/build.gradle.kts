@@ -38,10 +38,14 @@ android {
         applicationId = "app.fayaz.containermaster"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        buildConfigField("String", "GIT_COMMIT", "\"${gitCommit()}${if (gitDirty()) "-dirty" else ""}\"")
+        // Empty in release: F-Droid rebuilds the tagged commit and compares its APK with ours,
+        // and its build edits the tree first, so a stamped release read "-dirty" there and
+        // classes.dex differed (container-v0.1.0, fdroiddata !60421). OTG Master stamps only
+        // its debug builds for the same reason.
+        buildConfigField("String", "GIT_COMMIT", "\"\"")
     }
 
     signingConfigs {
@@ -56,6 +60,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            buildConfigField("String", "GIT_COMMIT", "\"${gitCommit()}${if (gitDirty()) "-dirty" else ""}\"")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

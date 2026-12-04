@@ -36,6 +36,7 @@
     <string name="open_details">%1$s, read-only</string>
     <string name="open_details_writable">%1$s, read and write</string>
     <string name="version_label">Version %1$s (%2$d), %3$s</string>
+    <string name="version_label_release">Version %1$s (%2$d)</string>
     <string name="format_veracrypt">No known signature, so it is offered as a VeraCrypt volume. Enter its password and PIM.</string>
     <string name="format_luks_later">This is a LUKS volume (LUKS1 or LUKS2). Enter its password.</string>
     <string name="format_zip_later">This is a ZIP archive. It opens without a password, read-only.</string>
