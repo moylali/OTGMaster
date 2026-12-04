@@ -598,7 +598,8 @@ private fun Screen(theme: String, incoming: Uri?, onIncomingTaken: () -> Unit, o
                     Toast.makeText(context, R.string.saved_passwords_forgotten, Toast.LENGTH_SHORT).show()
                 }, modifier = Modifier.desc("forget_passwords")) { Text(stringResource(R.string.forget_passwords)) }
             }
-            val versionText = stringResource(R.string.version_label, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, BuildConfig.GIT_COMMIT)
+            val versionText = if (BuildConfig.GIT_COMMIT.isEmpty()) stringResource(R.string.version_label_release, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+                else stringResource(R.string.version_label, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, BuildConfig.GIT_COMMIT)
             SettingsDialogRow("version", stringResource(R.string.app_version), versionText) {
                 Row(Modifier.fillMaxWidth().clickable {
                     context.getSystemService(ClipboardManager::class.java)
