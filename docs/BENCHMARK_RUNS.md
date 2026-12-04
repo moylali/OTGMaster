@@ -33,6 +33,19 @@ to a row here.
 
 ---
 
+## Commit hashes after the merges of #269 and #271
+
+Both were rebase-merged. #269 (the privacy policy covers Container Master) is one commit. #271
+(release builds F-Droid can reproduce; 0.1.1) was rebased onto #269, which touches none of its
+files; its E2E reports name `9727ae8`.
+
+| In the PR | On `main` | |
+|---|---|---|
+| `505402f` | `1a5242d` | docs: the privacy policy covers Container Master; its short description drops "read-only" |
+| `69b1842` | `451216c` | fix(container): release builds carry no git commit, so F-Droid can reproduce them; 0.1.1 (2) |
+| `8345ecf` | `bbe319d` | store: Container Master's Settings screenshot shows the release build's version row |
+| `9727ae8` | `9479b39` | docs: #268's hash table |
+
 ## Commit hashes after the merge of #268
 
 #268 (hash tables for #263, #265 and #267; the container-v0.1.0 report's note on main) was
