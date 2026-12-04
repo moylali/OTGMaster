@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Privacy Policy — OTG Master</title>
+  <title>Privacy Policy — OTG Master and Container Master</title>
   <style>
     body { font-family: sans-serif; max-width: 680px; margin: 48px auto; padding: 0 24px; color: #222; line-height: 1.6; }
     h1 { font-size: 1.5rem; }
@@ -12,43 +12,73 @@
   </style>
 </head>
 <body>
-  <h1>Privacy Policy — OTG Master</h1>
-  <p><em>Last updated: 2026-06-26</em></p>
+  <h1>Privacy Policy — OTG Master and Container Master</h1>
+  <p><em>Last updated: 2026-12-04</em></p>
 
-  <p>OTG Master is an open-source Android application that mounts VeraCrypt-encrypted USB drives
-  without root access. This policy explains what data the app does and does not collect.</p>
+  <p>This policy covers two open-source Android apps from the same project:</p>
+  <ul>
+    <li><strong>OTG Master</strong> (<code>app.fayaz.otgmaster</code>) opens encrypted and plain
+    USB drives (VeraCrypt, LUKS, BitLocker and others) without root access.</li>
+    <li><strong>Container Master</strong> (<code>app.fayaz.containermaster</code>) opens encrypted
+    containers and archive files stored on the phone (VeraCrypt and LUKS containers, AES Crypt,
+    ZIP, TAR, 7z, ISO, DMG, disk images and restic backups).</li>
+  </ul>
+  <p>Both work the same way where privacy is concerned, so everything below applies to both
+  unless it says otherwise.</p>
 
   <h2>Data collection</h2>
-  <p>OTG Master collects <strong>no personal data</strong> of any kind. Specifically:</p>
+  <p>Neither app collects personal data:</p>
   <ul>
-    <li>No account, name, or email address is ever requested or stored.</li>
+    <li>No account, name or email address is asked for or stored.</li>
     <li>No usage analytics or crash reports are sent anywhere.</li>
     <li>No advertising SDKs or third-party tracking libraries are included.</li>
-    <li>No data from your USB drive or its contents is transmitted off your device.</li>
+    <li>Nothing from your drives, containers or their files leaves your device.</li>
+  </ul>
+
+  <h2>Network</h2>
+  <p>Neither app has the internet permission, so neither can send anything over the network.
+  Two buttons open your web browser, which is a separate app you control:</p>
+  <ul>
+    <li><strong>Report issue</strong> shows you the report first, with file and folder names in
+    the log masked and drive serial numbers and volume labels left out. You can edit it. Only if
+    you tap send does it open a new GitHub issue in your browser, filled in with that text.</li>
+    <li><strong>Donate</strong> opens the donation page.</li>
   </ul>
 
   <h2>Permissions</h2>
-  <p>The app requests the following Android permission:</p>
   <ul>
-    <li><strong>USB Host</strong> — required to communicate with USB mass-storage devices attached
-    via OTG cable. The app reads raw sectors from the device solely to decrypt and mount the
-    VeraCrypt volume locally on your device.</li>
+    <li><strong>USB host</strong> (OTG Master only): to talk to a USB drive you connect. The app
+    reads and writes the drive's sectors to open it on your device.</li>
+    <li><strong>Foreground service</strong>: to keep a drive or container open while you use its
+    files from other apps, with a notification that says so and a button to lock it.</li>
+    <li><strong>Notifications</strong>: for that notification and for backup reminders (OTG
+    Master).</li>
+    <li><strong>Biometrics</strong>: to confirm it is you before using a saved password.</li>
   </ul>
-  <p>The app does not request internet, location, camera, microphone, contacts, or any other
-  sensitive permission.</p>
+  <p>Neither app asks for location, camera, microphone, contacts or any other sensitive
+  permission. Container Master asks for no USB access at all.</p>
 
-  <h2>Data storage</h2>
-  <p>All cryptographic operations (decryption, key derivation) happen entirely on-device and
-  in-memory. No passwords, PINs, keyfiles, or decrypted data are written to your device's
-  internal storage by the app.</p>
+  <h2>Files you open</h2>
+  <p>Container Master reads only the files you choose in Android's file picker, or that another
+  app hands to it with "Open with". The files inside an opened container or drive are offered to
+  other apps through Android's Files app, and only to the apps you choose them in, until you lock
+  it.</p>
+
+  <h2>Passwords and keys</h2>
+  <p>Decryption and key derivation happen on your device, in memory. Passwords, PINs and keyfiles
+  are not stored, unless you turn on the option to remember a password. A remembered password is
+  encrypted with a key held in Android's keystore, which can be used only after you unlock your
+  phone. It never leaves your device. If you remove your phone's screen lock, the key stops
+  working and the app clears the saved passwords. Container Master can also forget them all from
+  its Settings.</p>
 
   <h2>Third-party services</h2>
-  <p>OTG Master uses no third-party services, SDKs, or cloud backends.</p>
+  <p>Neither app uses third-party services, SDKs or cloud backends.</p>
 
   <h2>Open source</h2>
-  <p>The full source code is available at
+  <p>The full source code of both apps is at
   <a href="https://github.com/moylali/OTGMaster">github.com/moylali/OTGMaster</a>
-  under the GPL-3.0-or-later license. You can verify these claims by reading the code directly.</p>
+  under the GPL-3.0-or-later license, so you can check everything above in the code.</p>
 
   <h2>Contact</h2>
   <p>If you have questions about this policy, open an issue at

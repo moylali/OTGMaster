@@ -1,1 +1,1 @@
-Open VeraCrypt and LUKS containers, ZIP and ISO files on your phone, read-only
+Open VeraCrypt and LUKS containers, ZIP, 7z, ISO and DMG files on your phone
