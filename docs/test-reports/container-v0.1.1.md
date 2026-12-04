@@ -17,7 +17,7 @@ no Play upload, and the F-Droid MR was not merged.
 
 ## Runs on 0.1.1's code
 
-The full container E2E on `9727ae8`, the head of #271 (`9479b39` on main, the same tree), with `CM_SAMPLES` set:
+The full container E2E on `9727ae8`, the head of #271 (`9479b39` on main, which adds only #269's privacy policy and store short description), with `CM_SAMPLES` set:
 
 | Device | Android | Passed | Failed | Skipped |
 |---|---|---|---|---|
