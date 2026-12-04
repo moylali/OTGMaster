@@ -33,6 +33,15 @@ to a row here.
 
 ---
 
+## Commit hashes after the merge of #268
+
+#268 (hash tables for #263, #265 and #267; the container-v0.1.0 report's note on main) was
+rebase-merged; the tree at `9fa2c8c` is the PR head's.
+
+| In the PR | On `main` | |
+|---|---|---|
+| `59d189e` | `9fa2c8c` | docs: hash tables for #263, #265 and #267; container-v0.1.0 report notes main's changes since |
+
 ## Commit hashes after the merges of #263, #265 and #267
 
 Each was rebase-merged. #263's tree at `84bbc4a` is its PR head's. #265's tree at `bf47177` is
