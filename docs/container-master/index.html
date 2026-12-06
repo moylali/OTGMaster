@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Container Master</title>
+  <meta name="description" content="Android app to open VeraCrypt and LUKS containers, ZIP, 7z, ISO and DMG files stored on your phone, and use the files inside them in your other apps.">
+  <link rel="icon" href="images/icon.png">
+  <style>
+    :root {
+      --bg: #ffffff;
+      --fg: #1f2328;
+      --muted: #59636e;
+      --accent: #0969da;
+      --card: #f6f8fa;
+      --border: #d1d9e0;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0d1117;
+        --fg: #e6edf3;
+        --muted: #9198a1;
+        --accent: #4493f8;
+        --card: #151b23;
+        --border: #3d444d;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", Helvetica, Arial, sans-serif;
+      line-height: 1.6;
+    }
+    main { max-width: 760px; margin: 0 auto; padding: 48px 16px 64px; }
+    .title { display: flex; align-items: center; gap: 16px; margin: 0 0 0.5rem; }
+    .title img { width: 64px; height: 64px; border-radius: 14px; }
+    h1 { font-size: 2.25rem; margin: 0; }
+    h2 { font-size: 1.35rem; margin: 2.75rem 0 0.75rem; padding-bottom: 0.3rem; border-bottom: 1px solid var(--border); }
+    p, li { font-size: 1rem; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .lede { font-size: 1.1rem; }
+    ul li { margin: 0.35rem 0; }
+    .shots { display: flex; gap: 12px; overflow-x: auto; padding: 4px 0 8px; margin: 1.5rem 0 0; }
+    .shots img { width: 200px; flex: none; border: 1px solid var(--border); border-radius: 12px; }
+    .stores { display: flex; justify-content: center; gap: 48px; flex-wrap: wrap; margin: 2rem 0 0.5rem; text-align: center; }
+    .gh-badge { display: flex; align-items: center; gap: 10px; height: 54px; margin: 13px auto 21px; padding: 0 18px 0 14px;
+      background: #000; color: #fff; border: 1px solid #a6a6a6; border-radius: 9px; width: max-content; }
+    .gh-badge svg { width: 34px; height: 34px; }
+    .gh-text { display: flex; flex-direction: column; font-size: 1.6rem; font-weight: 600; line-height: 1.05; text-align: left; letter-spacing: 0.01em; }
+    .gh-text small { font-size: 0.62rem; font-weight: 500; letter-spacing: 0.04em; }
+    .store a:hover { text-decoration: none; }
+    .store-note { max-width: 560px; margin: 1rem auto 0; text-align: center; color: var(--muted); font-size: 0.85rem; line-height: 1.5; }
+    .kofi { vertical-align: middle; height: 32px; }
+    footer { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; color: var(--muted); font-size: 0.875rem; border-top: 1px solid var(--border); }
+    footer a { color: var(--muted); text-decoration: underline; }
+    @media (max-width: 480px) {
+      h1 { font-size: 1.85rem; }
+      .title img { width: 52px; height: 52px; }
+      .shots img { width: 160px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="title">
+      <img src="images/icon.png" alt="">
+      <h1>Container Master</h1>
+    </div>
+    <p class="lede">Android app to open container files stored on your phone, so you can use the files inside them in your other apps.</p>
+
+    <div class="shots">
+      <img src="images/1_light.png" alt="The open form: choose a file and enter its password">
+      <img src="images/4_mounted.png" alt="Open containers, each with a Lock button">
+      <img src="images/5_supported.png" alt="The list of supported file types">
+    </div>
+
+    <div class="stores">
+      <div class="store">
+        <a href="https://github.com/moylali/OTGMaster/releases?q=container-v&amp;expanded=true">
+          <span class="gh-badge" role="img" aria-label="Get it on GitHub">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>
+            <span class="gh-text"><small>GET IT ON</small>GitHub</span>
+          </span>
+        </a>
+      </div>
+    </div>
+    <p class="store-note">F-Droid and Google Play listings are on their way. The GitHub APK is signed with the same key as the F-Droid build.</p>
+
+    <h2>What it opens</h2>
+    <ul>
+      <li>VeraCrypt volumes: AES, Serpent, Twofish and their cascades, SHA-512 or Argon2, with a PIM, keyfiles or both, hidden volumes, protection of a hidden volume while its outer volume is written to, and the backup header</li>
+      <li>LUKS1 and LUKS2 volumes with AES-XTS, including LUKS2 with Argon2id</li>
+      <li>ZIP archives, stored or compressed, with no password</li>
+      <li>ISO 9660 disc images, with Joliet names, with no password</li>
+      <li>TAR archives, plain or gzip-compressed (.tar.gz)</li>
+      <li>7z archives, including ones encrypted with a password</li>
+      <li>macOS disk images (.dmg) with APFS, HFS+, exFAT, FAT32, NTFS or ext4 inside, compressed with LZFSE, zlib or bzip2, or not at all</li>
+      <li>Disk images (.img): one volume, or a whole disk with an MBR or GPT. Each partition with exFAT, FAT32, NTFS, ext4, APFS or HFS+ opens on its own, read-only</li>
+      <li>macOS sparse bundles (.sparsebundle folders, as Time Machine writes to a network disk) with APFS or HFS+ inside</li>
+      <li>restic backup repositories: choose the repository's config file, allow its folder, enter its password, and every snapshot opens as a folder</li>
+      <li>AES Crypt files (versions 2 and 3, from AES Crypt 4), checked whole before they open</li>
+      <li>Inside an encrypted volume: exFAT, NTFS and ext4</li>
+    </ul>
+
+    <h2>How it works</h2>
+    <p>Choose a file with the system picker, or open it from another app with "Open with", and enter its password. Its files then show up in the Files app and in any app that opens files, until you lock it. Lock one container, or Lock all from the notification. A container also locks itself after a time without use, 15 minutes unless you change it, and can lock when the screen turns off.</p>
+
+    <h2>Read-only by default</h2>
+    <p>Read-only mode is on unless you turn it off, and then the file you open stays exactly as it was. With it off, VeraCrypt and LUKS containers open for writing: add, change and delete the files inside them from any app. ZIP, ISO and AES Crypt files and disk images always open read-only.</p>
+
+    <h2>Private</h2>
+    <p>No network access, no ads, no tracking. Passwords are stored only if you turn on Remember passwords, and then only under your phone's lock: reading one back needs your fingerprint or screen lock. File names are masked in the issue report the app can send, and you see and edit everything before it is sent. See the <a href="../privacy-policy.html">privacy policy</a>.</p>
+
+    <h2>Encrypted USB drives</h2>
+    <p>Container Master is made by the same project as <a href="../">OTG Master</a>, which opens encrypted USB drives plugged into your phone.</p>
+
+    <h2>Support</h2>
+    <ul>
+      <li>Report issues via the <a href="https://otgmaster-feedback.moylali.workers.dev/">feedback form</a> or <a href="https://github.com/moylali/OTGMaster/issues">GitHub issues</a>.</li>
+      <li>Donate via Ko-fi: <a href="https://ko-fi.com/moylali"><img class="kofi" src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support Me on Ko-fi"></a></li>
+    </ul>
+  </main>
+  <footer>
+    <a href="https://github.com/moylali/OTGMaster/tree/main/container-app">Source on GitHub</a> ·
+    <a href="../privacy-policy.html">Privacy policy</a> ·
+    GPL-3.0-or-later
+  </footer>
+</body>
+</html>
