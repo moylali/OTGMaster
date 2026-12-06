@@ -28,6 +28,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,6 +43,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -196,6 +198,9 @@ private fun Modifier.desc(d: String) = this.semantics { contentDescription = d }
 private data class Picked(val uri: Uri, val name: String, val format: ContainerFormat, val passwordId: String?,
                           /** A VeraCrypt file's hidden volume opens under its own ID. */
                           val hiddenPasswordId: String? = null)
+
+/** The form's widest in landscape; OTG Master uses the same. */
+private val LANDSCAPE_FORM_WIDTH = 640.dp
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -357,162 +362,171 @@ private fun Screen(theme: String, incoming: Uri?, onIncomingTaken: () -> Unit, o
                 )
             },
         ) { padding ->
-            Column(
-                Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.padding(padding).imePadding()
-                    .verticalScroll(rememberScrollState()).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                var showTypes by remember { mutableStateOf(false) }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = { pick.launch(arrayOf("*/*")) }, enabled = !busy, modifier = Modifier.desc("choose_file")) {
-                        Text(stringResource(R.string.choose_file))
-                    }
-                    IconButton(onClick = { showTypes = true }, modifier = Modifier.desc("supported_types")) {
-                        Icon(Icons.Outlined.Info, contentDescription = stringResource(R.string.supported_types_title))
-                    }
-                }
-                if (showTypes) SupportedTypesDialog { showTypes = false }
-                picked?.let { p ->
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp)) {
-                            Text(stringResource(R.string.chosen_file, p.name), Modifier.desc("chosen_file"))
-                            Text(stringResource(when (p.format) {
-                                ContainerFormat.VERACRYPT -> R.string.format_veracrypt
-                                ContainerFormat.LUKS -> R.string.format_luks_later
-                                ContainerFormat.ZIP -> R.string.format_zip_later
-                                ContainerFormat.ISO -> R.string.format_iso
-                                ContainerFormat.AESCRYPT -> R.string.format_aescrypt
-                                ContainerFormat.TAR -> R.string.format_tar
-                                ContainerFormat.TARGZ -> R.string.format_targz
-                                ContainerFormat.SEVENZIP -> R.string.format_7z
-                                ContainerFormat.RESTIC -> R.string.format_restic
-                                ContainerFormat.DMG -> R.string.format_dmg
-                                ContainerFormat.SPARSEBUNDLE -> R.string.format_sparsebundle
-                                ContainerFormat.IMAGE -> R.string.format_image
-                            }), style = MaterialTheme.typography.bodySmall, modifier = Modifier.desc("format"))
+            // In landscape the form is a centred column, with the rest of the width as margin, as in
+            // OTG Master. Measured outside imePadding so the keyboard opening cannot flip it.
+            BoxWithConstraints(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.padding(padding)) {
+                val landscape = maxWidth > maxHeight
+                Column(
+                    Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Column(
+                        (if (landscape) Modifier.widthIn(max = LANDSCAPE_FORM_WIDTH) else Modifier).fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        var showTypes by remember { mutableStateOf(false) }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(onClick = { pick.launch(arrayOf("*/*")) }, enabled = !busy, modifier = Modifier.desc("choose_file")) {
+                                Text(stringResource(R.string.choose_file))
+                            }
+                            IconButton(onClick = { showTypes = true }, modifier = Modifier.desc("supported_types")) {
+                                Icon(Icons.Outlined.Info, contentDescription = stringResource(R.string.supported_types_title))
+                            }
                         }
-                    }
-                }
-                // The form follows the chosen file's format. VeraCrypt: a password and a PIM.
-                // LUKS and ZIP are recognised and named, and come in later versions.
-                val isLuks = picked?.format == ContainerFormat.LUKS || picked?.format == ContainerFormat.AESCRYPT ||
-                    picked?.format == ContainerFormat.SEVENZIP || picked?.format == ContainerFormat.RESTIC || picked?.format == ContainerFormat.DMG ||
-                    picked?.format == ContainerFormat.SPARSEBUNDLE
-                val optionalPassword = picked?.format == ContainerFormat.SEVENZIP || picked?.format == ContainerFormat.DMG ||
-                    picked?.format == ContainerFormat.SPARSEBUNDLE
-                if (picked == null || picked?.format == ContainerFormat.VERACRYPT || isLuks) {
-                    OutlinedTextField(
-                        value = password, onValueChange = { password = it },
-                        label = { Text(stringResource(if (optionalPassword) R.string.password_if_any else R.string.password)) },
-                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        trailingIcon = {
-                            IconButton(onClick = { showPassword = !showPassword }) {
-                                Icon(if (showPassword) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                    contentDescription = stringResource(R.string.cd_show_password))
+                        if (showTypes) SupportedTypesDialog { showTypes = false }
+                        picked?.let { p ->
+                            Card(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(12.dp)) {
+                                    Text(stringResource(R.string.chosen_file, p.name), Modifier.desc("chosen_file"))
+                                    Text(stringResource(when (p.format) {
+                                        ContainerFormat.VERACRYPT -> R.string.format_veracrypt
+                                        ContainerFormat.LUKS -> R.string.format_luks_later
+                                        ContainerFormat.ZIP -> R.string.format_zip_later
+                                        ContainerFormat.ISO -> R.string.format_iso
+                                        ContainerFormat.AESCRYPT -> R.string.format_aescrypt
+                                        ContainerFormat.TAR -> R.string.format_tar
+                                        ContainerFormat.TARGZ -> R.string.format_targz
+                                        ContainerFormat.SEVENZIP -> R.string.format_7z
+                                        ContainerFormat.RESTIC -> R.string.format_restic
+                                        ContainerFormat.DMG -> R.string.format_dmg
+                                        ContainerFormat.SPARSEBUNDLE -> R.string.format_sparsebundle
+                                        ContainerFormat.IMAGE -> R.string.format_image
+                                    }), style = MaterialTheme.typography.bodySmall, modifier = Modifier.desc("format"))
+                                }
                             }
-                        },
-                        singleLine = true, modifier = Modifier.fillMaxWidth().desc("password"),
-                    )
-                    if (!isLuks) OutlinedTextField(
-                        value = pim, onValueChange = { pim = it.filter(Char::isDigit) },
-                        label = { Text(stringResource(R.string.pim)) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true, modifier = Modifier.fillMaxWidth().desc("pim"),
-                    )
-                    if (!isLuks) VeraCryptOptionsSection(vc, readOnly, onChange = { vc = it },
-                        onAddKeyfiles = { pickKeyfiles.launch(arrayOf("*/*")) },
-                        onAddHiddenKeyfiles = { pickHiddenKeyfiles.launch(arrayOf("*/*")) })
-                    val wrong = stringResource(R.string.wrong_password)
-                    val pimInvalid = stringResource(R.string.pim_invalid)
-                    val notSaved = stringResource(R.string.saved_password_no_lock)
-                    Button(
-                        enabled = picked != null && !busy,
-                        modifier = Modifier.desc("unlock"),
-                        onClick = {
-                            val p = picked ?: return@Button
-                            val pimValue = if (pim.isEmpty()) null else pim.toIntOrNull()
-                            if (pim.isNotEmpty() && pimValue == null) { message = pimInvalid; return@Button }
-                            val hiddenPimValue = if (vc.hiddenPim.isEmpty()) null else vc.hiddenPim.toIntOrNull()
-                            if (vc.protectHidden && vc.hiddenPim.isNotEmpty() && hiddenPimValue == null) { message = pimInvalid; return@Button }
-                            val chars = password.toCharArray()
-                            // Kept for saving: open() clears what it sends.
-                            val toSave = if (remember && p.passwordId != null) password.toCharArray() else null
-                            val form = if (p.format != ContainerFormat.VERACRYPT) null else EngineClient.VeraCryptForm(
-                                cipher = vc.cipher, hash = vc.hash, keyfiles = vc.keyfiles.map { it.first }, backupHeader = vc.backupHeader,
-                                hiddenPassword = if (vc.protectHidden && !readOnly) vc.hiddenPassword.toCharArray() else null,
-                                hiddenPim = hiddenPimValue, hiddenKeyfiles = vc.hiddenKeyfiles.map { it.first },
-                                hiddenCipher = vc.hiddenCipher, hiddenHash = vc.hiddenHash)
-                            busy = true; message = null
-                            // Started from the visible screen, before the key derivation (F4).
-                            SessionService.start(context)
-                            scope.launch {
-                                message = withContext(Dispatchers.IO) {
-                                    try {
-                                        when (val r = engine.open(p.format, p.uri, p.name, chars, pimValue, writable = !readOnly, veraCrypt = form)) {
-                                            is EngineClient.OpenResult.Ok ->
-                                                // Saved only once it has opened, so a typo is never kept; under the ID of
-                                                // what opened, the hidden volume's when its password was typed.
-                                                if (toSave != null && !saved.save(r.id ?: p.passwordId!!, toSave, pimValue,
-                                                        form?.cipher, form?.hash, form?.keyfiles.orEmpty().map { it.toString() })) notSaved else null
-                                            EngineClient.OpenResult.WrongPassword -> wrong
-                                            EngineClient.OpenResult.AlreadyOpen -> already
-                                            is EngineClient.OpenResult.Failed -> failed.replace("%s", r.message)
-                                        }
-                                    } finally {
-                                        toSave?.fill('\u0000')
+                        }
+                        // The form follows the chosen file's format. VeraCrypt: a password and a PIM.
+                        // LUKS and ZIP are recognised and named, and come in later versions.
+                        val isLuks = picked?.format == ContainerFormat.LUKS || picked?.format == ContainerFormat.AESCRYPT ||
+                            picked?.format == ContainerFormat.SEVENZIP || picked?.format == ContainerFormat.RESTIC || picked?.format == ContainerFormat.DMG ||
+                            picked?.format == ContainerFormat.SPARSEBUNDLE
+                        val optionalPassword = picked?.format == ContainerFormat.SEVENZIP || picked?.format == ContainerFormat.DMG ||
+                            picked?.format == ContainerFormat.SPARSEBUNDLE
+                        if (picked == null || picked?.format == ContainerFormat.VERACRYPT || isLuks) {
+                            OutlinedTextField(
+                                value = password, onValueChange = { password = it },
+                                label = { Text(stringResource(if (optionalPassword) R.string.password_if_any else R.string.password)) },
+                                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                trailingIcon = {
+                                    IconButton(onClick = { showPassword = !showPassword }) {
+                                        Icon(if (showPassword) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                            contentDescription = stringResource(R.string.cd_show_password))
                                     }
-                                }
-                                busy = false
-                                if (message == null || message == notSaved) { password = ""; pim = ""; vc = VcFormState(); picked = null; showOpen = true }
-                            }
-                        },
-                    ) { Text(stringResource(if (busy) R.string.unlocking else if (optionalPassword) R.string.open_archive else R.string.unlock)) }
-                }
-                if (picked?.format in NO_PASSWORD) {
-                    Button(enabled = !busy, modifier = Modifier.desc("open_zip"), onClick = {
-                        picked?.let { openWithoutPassword(it) }
-                    }) { Text(stringResource(R.string.open_archive)) }
-                }
-                // A disk image: each volume opens on its own, read-only, and the list stays up so a
-                // sibling can be opened after it.
-                if (picked?.format == ContainerFormat.IMAGE) slices?.let { list ->
-                    for (sl in list) {
-                        Card(Modifier.fillMaxWidth()) {
-                            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(sl.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.desc("slice_${sl.number}"))
-                                    Text(stringResource(R.string.image_slice_details,
-                                        android.text.format.Formatter.formatFileSize(context, sl.bytes), sl.fileSystem ?: sl.problem ?: ""),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (sl.problem != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.desc("slice_${sl.number}_details"))
-                                }
-                                Button(enabled = !busy && sl.problem == null && sl.fileSystem != null,
-                                    modifier = Modifier.desc("open_slice_${sl.number}"), onClick = {
-                                        val p = picked ?: return@Button
-                                        busy = true; message = null
-                                        SessionService.start(context)
-                                        scope.launch {
-                                            message = withContext(Dispatchers.IO) {
-                                                when (val r = engine.openSlice(p.uri, p.name, sl.number)) {
-                                                    is EngineClient.OpenResult.Ok -> null
+                                },
+                                singleLine = true, modifier = Modifier.fillMaxWidth().desc("password"),
+                            )
+                            if (!isLuks) OutlinedTextField(
+                                value = pim, onValueChange = { pim = it.filter(Char::isDigit) },
+                                label = { Text(stringResource(R.string.pim)) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true, modifier = Modifier.fillMaxWidth().desc("pim"),
+                            )
+                            if (!isLuks) VeraCryptOptionsSection(vc, readOnly, onChange = { vc = it },
+                                onAddKeyfiles = { pickKeyfiles.launch(arrayOf("*/*")) },
+                                onAddHiddenKeyfiles = { pickHiddenKeyfiles.launch(arrayOf("*/*")) })
+                            val wrong = stringResource(R.string.wrong_password)
+                            val pimInvalid = stringResource(R.string.pim_invalid)
+                            val notSaved = stringResource(R.string.saved_password_no_lock)
+                            Button(
+                                enabled = picked != null && !busy,
+                                modifier = Modifier.desc("unlock"),
+                                onClick = {
+                                    val p = picked ?: return@Button
+                                    val pimValue = if (pim.isEmpty()) null else pim.toIntOrNull()
+                                    if (pim.isNotEmpty() && pimValue == null) { message = pimInvalid; return@Button }
+                                    val hiddenPimValue = if (vc.hiddenPim.isEmpty()) null else vc.hiddenPim.toIntOrNull()
+                                    if (vc.protectHidden && vc.hiddenPim.isNotEmpty() && hiddenPimValue == null) { message = pimInvalid; return@Button }
+                                    val chars = password.toCharArray()
+                                    // Kept for saving: open() clears what it sends.
+                                    val toSave = if (remember && p.passwordId != null) password.toCharArray() else null
+                                    val form = if (p.format != ContainerFormat.VERACRYPT) null else EngineClient.VeraCryptForm(
+                                        cipher = vc.cipher, hash = vc.hash, keyfiles = vc.keyfiles.map { it.first }, backupHeader = vc.backupHeader,
+                                        hiddenPassword = if (vc.protectHidden && !readOnly) vc.hiddenPassword.toCharArray() else null,
+                                        hiddenPim = hiddenPimValue, hiddenKeyfiles = vc.hiddenKeyfiles.map { it.first },
+                                        hiddenCipher = vc.hiddenCipher, hiddenHash = vc.hiddenHash)
+                                    busy = true; message = null
+                                    // Started from the visible screen, before the key derivation (F4).
+                                    SessionService.start(context)
+                                    scope.launch {
+                                        message = withContext(Dispatchers.IO) {
+                                            try {
+                                                when (val r = engine.open(p.format, p.uri, p.name, chars, pimValue, writable = !readOnly, veraCrypt = form)) {
+                                                    is EngineClient.OpenResult.Ok ->
+                                                        // Saved only once it has opened, so a typo is never kept; under the ID of
+                                                        // what opened, the hidden volume's when its password was typed.
+                                                        if (toSave != null && !saved.save(r.id ?: p.passwordId!!, toSave, pimValue,
+                                                                form?.cipher, form?.hash, form?.keyfiles.orEmpty().map { it.toString() })) notSaved else null
+                                                    EngineClient.OpenResult.WrongPassword -> wrong
                                                     EngineClient.OpenResult.AlreadyOpen -> already
-                                                    EngineClient.OpenResult.WrongPassword -> failed.replace("%s", "wrong password")
                                                     is EngineClient.OpenResult.Failed -> failed.replace("%s", r.message)
                                                 }
+                                            } finally {
+                                                toSave?.fill('\u0000')
                                             }
-                                            busy = false
-                                            if (message == null) showOpen = true
                                         }
-                                    }) { Text(stringResource(R.string.open_archive)) }
+                                        busy = false
+                                        if (message == null || message == notSaved) { password = ""; pim = ""; vc = VcFormState(); picked = null; showOpen = true }
+                                    }
+                                },
+                            ) { Text(stringResource(if (busy) R.string.unlocking else if (optionalPassword) R.string.open_archive else R.string.unlock)) }
+                        }
+                        if (picked?.format in NO_PASSWORD) {
+                            Button(enabled = !busy, modifier = Modifier.desc("open_zip"), onClick = {
+                                picked?.let { openWithoutPassword(it) }
+                            }) { Text(stringResource(R.string.open_archive)) }
+                        }
+                        // A disk image: each volume opens on its own, read-only, and the list stays up so a
+                        // sibling can be opened after it.
+                        if (picked?.format == ContainerFormat.IMAGE) slices?.let { list ->
+                            for (sl in list) {
+                                Card(Modifier.fillMaxWidth()) {
+                                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(sl.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.desc("slice_${sl.number}"))
+                                            Text(stringResource(R.string.image_slice_details,
+                                                android.text.format.Formatter.formatFileSize(context, sl.bytes), sl.fileSystem ?: sl.problem ?: ""),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (sl.problem != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.desc("slice_${sl.number}_details"))
+                                        }
+                                        Button(enabled = !busy && sl.problem == null && sl.fileSystem != null,
+                                            modifier = Modifier.desc("open_slice_${sl.number}"), onClick = {
+                                                val p = picked ?: return@Button
+                                                busy = true; message = null
+                                                SessionService.start(context)
+                                                scope.launch {
+                                                    message = withContext(Dispatchers.IO) {
+                                                        when (val r = engine.openSlice(p.uri, p.name, sl.number)) {
+                                                            is EngineClient.OpenResult.Ok -> null
+                                                            EngineClient.OpenResult.AlreadyOpen -> already
+                                                            EngineClient.OpenResult.WrongPassword -> failed.replace("%s", "wrong password")
+                                                            is EngineClient.OpenResult.Failed -> failed.replace("%s", r.message)
+                                                        }
+                                                    }
+                                                    busy = false
+                                                    if (message == null) showOpen = true
+                                                }
+                                            }) { Text(stringResource(R.string.open_archive)) }
+                                    }
+                                }
                             }
                         }
+                        message?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.desc("message")) }
+
+                        LogsSection(logs)
                     }
                 }
-                message?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.desc("message")) }
-
-                LogsSection(logs)
             }
         }
 

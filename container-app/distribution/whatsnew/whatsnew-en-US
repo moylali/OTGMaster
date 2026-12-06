@@ -1,4 +1,1 @@
-• New: the first release. Open VeraCrypt and LUKS containers, AES Crypt files, ZIP, TAR, 7z, ISO, DMG and disk image files, and restic backups on your phone, or from "Open with" in another app. Their files show up in the Files app until you lock them.
-• New: with Read-only mode off, change the files inside VeraCrypt and LUKS containers.
-• New: remember passwords under your phone's lock.
-• New: Lock all from the notification, and a lock after 15 minutes without use.
+• New: on a tablet, or a phone turned sideways, the form sits in a centred column instead of stretching across the whole screen.

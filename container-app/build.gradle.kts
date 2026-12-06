@@ -38,8 +38,8 @@ android {
         applicationId = "app.fayaz.containermaster"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 3
+        versionName = "0.1.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Empty in release: F-Droid rebuilds the tagged commit and compares its APK with ours,
         // and its build edits the tree first, so a stamped release read "-dirty" there and
