@@ -33,6 +33,23 @@ to a row here.
 
 ---
 
+## Commit hashes after the merge of #276
+
+Rebase-merged, one commit: the GitHub Pages page for Container Master.
+
+| In the PR | On `main` | |
+|---|---|---|
+| `4fbf2fb` | `3d6c371` | docs: a GitHub Pages page for Container Master |
+
+## Commit hashes after the merge of #272
+
+Rebase-merged, two commits; `container-v0.1.1` is tagged on `fcac40c`.
+
+| In the PR | On `main` | |
+|---|---|---|
+| `1ebdf9c` | `ef372aa` | docs: container-v0.1.1 regression report; hash tables for #269 and #271 |
+| `5d660a6` | `fcac40c` | docs: the 0.1.1 report names what main adds to the tested tree |
+
 ## Commit hashes after the merges of #269 and #271
 
 Both were rebase-merged. #269 (the privacy policy covers Container Master) is one commit. #271
