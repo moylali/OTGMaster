@@ -33,6 +33,27 @@ to a row here.
 
 ---
 
+## Commit hashes after the merge of #290
+
+Rebase-merged, three commits: card readers try every slot, write-protected and empty volumes say so, a crash is logged at the next start, and long status messages stay up longer. The E2E in the PR ran on `19f06d3`, whose tree is `106cfe3`'s. The test build `test-cardreader-19f06d3` is tagged on `19f06d3`.
+
+| In the PR | On `main` | |
+|---|---|---|
+| `6fe71f6` | `453fba0` | fix: card readers try every slot; write-protected and empty volumes say so |
+| `90be95e` | `037d56c` | feat: a crash is logged at the next start, for Report issue |
+| `19f06d3` | `106cfe3` | fix: a long status message stays up long enough to read |
+
+## Commit hashes after the merge of #277
+
+Rebase-merged, four commits: Container Master's form centred in landscape, its tablet screenshots, and the hash tables for #272 and #276.
+
+| In the PR | On `main` | |
+|---|---|---|
+| `4290a2b` | `497541f` | Container Master: centre the form in landscape, as OTG Master does |
+| `58675f7` | `8c676e2` | store: Container Master's first 7-inch tablet screenshots |
+| `75adb92` | `b8a461e` | docs: hash tables for #272 and #276 |
+| `14b8498` | `aa414f7` | store: 16:9 tablet screenshots, 7-inch retaken and 10-inch added |
+
 ## Commit hashes after the merge of #276
 
 Rebase-merged, one commit: the GitHub Pages page for Container Master.
