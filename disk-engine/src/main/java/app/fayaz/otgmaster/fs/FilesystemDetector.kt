@@ -23,6 +23,23 @@ object FilesystemDetector {
         return detectFromBytes(data)
     }
 
+    /**
+     * Whether the first [EMPTY_CHECK_BYTES] of [device] are all zeros: no filesystem has
+     * been written there. Every one this app mounts keeps its boot sector or superblock
+     * inside that span. A full Encrypt zeroes the volume before it writes the filesystem,
+     * so one that was interrupted leaves exactly this behind (#273 to #275, Galaxy Z Fold 6):
+     * a volume that opens with its password and holds nothing.
+     */
+    fun looksEmpty(device: RawBlockDevice): Boolean {
+        val blocks = minOf(EMPTY_CHECK_BYTES / device.blockSize.toLong(), device.blockCount).toInt()
+        if (blocks <= 0) return false
+        return isAllZero(device.readBlocks(0, blocks))
+    }
+
+    fun isAllZero(data: ByteArray): Boolean = data.all { it == 0.toByte() }
+
+    const val EMPTY_CHECK_BYTES = 64 * 1024
+
     fun detectFromBytes(data: ByteArray): DetectedFilesystem {
         if (data.size < 512) return DetectedFilesystem.Unknown
 

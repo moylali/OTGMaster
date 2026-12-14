@@ -24,6 +24,13 @@ class LibaumsRawBlockDevice(
      * parameter so tests can stand in for a drive that resets; see [replayRecentWrites].
      */
     private val bulkResets: () -> Long = { (driver as? me.jahnen.libaums.core.driver.scsi.ScsiBlockDevice)?.resets ?: 0L },
+    /**
+     * What Android sees of this drive right now, for the log, asked once when the drive
+     * stops answering for good. Ten reports (#170 to #289) end with "Could not claim
+     * interface" and nothing to say whether the drive had gone, re-attached under a new
+     * address, or been taken by Android's own mount.
+     */
+    private val describeWhenStuck: () -> String? = { null },
 ) : RawBlockDevice {
     override val blockSize: Int = driver.blockSize
     override val blockCount: Long = driver.blocks
@@ -206,9 +213,12 @@ class LibaumsRawBlockDevice(
      * 5 s timeout each per size for nothing, and ends by blaming the size for a
      * failure that was not about size.
      */
-    private fun recover(op: String, chunk: Int, at: Long, e: Exception): Boolean {
+    private fun recover(op: String, chunk: Int, at: Long, e: Exception, tookMs: Long? = null): Boolean {
         if (closed) return false
-        report("USB: $op of ${chunk * blockSize / 1024} KiB at block $at failed: ${causeChain(e)}")
+        // The time says which failure it was: a refusal returns at once, a drive that has
+        // stopped answering runs into libaums' timeout on every attempt.
+        report("USB: $op of ${sizeText(chunk)} at block $at failed" +
+            (if (tookMs != null) " after $tookMs ms" else "") + ": ${causeChain(e)}")
         // A pause before asking whether the drive answers. On a realme 8 a drive plugged in
         // at the lock screen was mounted by Android itself at unlock; when this app took it
         // over, Android was still releasing it (vold unmounting its partitions for 2 s), and
@@ -221,6 +231,7 @@ class LibaumsRawBlockDevice(
             report("USB: the drive has stopped answering; resetting its USB port")
             if (!resetPort() || !answersAt(at)) {
                 report("USB: the drive is still not answering - unplug it and plug it in again")
+                describeOnce()
                 return false
             }
         }
@@ -235,7 +246,7 @@ class LibaumsRawBlockDevice(
                 "; retrying the $op at the same size")
             return true
         }
-        report("USB: the $op failed again at ${chunk * blockSize / 1024} KiB, $since transfers after the last retry")
+        report("USB: the $op failed again at ${sizeText(chunk)}, $since transfers after the last retry")
         return stepDown(op, chunk, remember = stuck)
     }
 
@@ -256,7 +267,7 @@ class LibaumsRawBlockDevice(
         if (chunk <= minTransferBlocks) return false
         val next = (chunk / 2).coerceAtLeast(minTransferBlocks)
         synchronized(transferLock) { if (next < maxTransferBlocks) maxTransferBlocks = next }
-        report("USB: retrying the $op with ${next * blockSize / 1024} KiB transfers")
+        report("USB: retrying the $op with ${sizeText(next)} transfers")
         // Not for a benchmark override: that is someone deliberately trying sizes
         // this drive may well refuse, and the refusal is the measurement, not a
         // property of the drive worth keeping.
@@ -496,6 +507,7 @@ class LibaumsRawBlockDevice(
             // consistent with what libaums' bulkInTransfer expects) to avoid an
             // extra full-size copy per chunk.
             val view = ByteBuffer.wrap(out, done * blockSize, chunk * blockSize)
+            val began = System.nanoTime()
             try {
                 synchronized(transferLock) {
                     // Re-check inside the lock: close() takes it too, so without this
@@ -512,7 +524,7 @@ class LibaumsRawBlockDevice(
                     io.readBytes += chunk.toLong() * blockSize
                 }
             } catch (e: Exception) {
-                if (recover("read", chunk, startBlock + done, e)) { replayAfterRecovery("read", e); continue }
+                if (recover("read", chunk, startBlock + done, e, (System.nanoTime() - began) / 1_000_000)) { replayAfterRecovery("read", e); continue }
                 // Transfer failures here are otherwise reported with no indication of
                 // what was being read, which made a Pixel 10 Pro XL failure impossible
                 // to attribute without guesswork. The whole cause chain goes in: this
@@ -538,6 +550,7 @@ class LibaumsRawBlockDevice(
         while (done < total) {
             val chunk = minOf(maxTransferBlocks, total - done)
             val view = ByteBuffer.wrap(data, done * blockSize, chunk * blockSize)
+            val began = System.nanoTime()
             try {
                 synchronized(transferLock) {
                     checkOpen()
@@ -552,7 +565,16 @@ class LibaumsRawBlockDevice(
                     io.writeBytes += chunk.toLong() * blockSize
                 }
             } catch (e: Exception) {
-                if (recover("write", chunk, startBlock + done, e)) { replayAfterRecovery("write", e); continue }
+                // The drive refused the write itself (SCSI DATA PROTECT). Nothing a retry,
+                // a reset or a smaller transfer does changes that: #239's SanDisk refused
+                // the same write four times over before Format gave up with the raw sense
+                // text, and its owner could not tell why the drive would not format.
+                if (generateSequence<Throwable>(e) { it.cause }.take(MAX_CAUSE_DEPTH)
+                        .any { it is me.jahnen.libaums.core.driver.scsi.commands.sense.DataProtect }) {
+                    report("USB: the drive refused a write at block ${startBlock + done}: it is write-protected")
+                    throw DriveWriteProtectedException(e)
+                }
+                if (recover("write", chunk, startBlock + done, e, (System.nanoTime() - began) / 1_000_000)) { replayAfterRecovery("write", e); continue }
                 throw java.io.IOException(
                     "write failed: chunk of $chunk blocks at ${startBlock + done} " +
                     "(request was $total blocks at $startBlock; " +
@@ -605,22 +627,43 @@ class LibaumsRawBlockDevice(
      * Must be called before the device is handed to anything else, and only then:
      * it is a plain read through [readBlocks], so it would step the size down while
      * other work was in flight.
+     *
+     * Returns whether block 0 could be read at any size: a card reader's empty slot
+     * can open and then fail every read, and the opener moves on to the next slot.
      */
-    fun probeTransferSize() {
-        if (closed) return
+    fun probeTransferSize(): Boolean {
+        if (closed) return false
         val probe = minOf(maxTransferBlocks.toLong(), blockCount).toInt()
-        if (probe <= 0) return
-        try {
+        if (probe <= 0) return false
+        return try {
             val t0 = System.nanoTime()
             readBlocks(0, probe)
             report("USB: a ${probe * blockSize / 1024} KiB read at block 0 took " +
                 "${(System.nanoTime() - t0) / 1_000_000} ms; using ${transferBytes / 1024} KiB transfers")
+            true
         } catch (e: Exception) {
             // Not fatal: small reads may still work, and the partition table is read
             // one block at a time, so the drive is still worth offering to the user.
             report("USB: this drive would not accept a ${probe * blockSize / 1024} KiB read " +
                 "even at block 0; carrying on with ${transferBytes / 1024} KiB")
+            describeOnce()
+            false
         }
+    }
+
+    private var described = false
+
+    /** [describeWhenStuck]'s answer in the log, once per open. */
+    private fun describeOnce() {
+        if (described) return
+        described = true
+        runCatching { describeWhenStuck() }.getOrNull()?.let { report("USB: $it") }
+    }
+
+    /** [blocks] as the log shows it: KiB, or bytes under 1 KiB ("0 KiB" in #170, #239 and #289). */
+    private fun sizeText(blocks: Int): String {
+        val bytes = blocks.toLong() * blockSize
+        return if (bytes < 1024) "$bytes B" else "${bytes / 1024} KiB"
     }
 
     /** The transfer size in use now, after any step-down. */

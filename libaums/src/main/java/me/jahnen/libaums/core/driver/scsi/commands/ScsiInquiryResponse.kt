@@ -86,7 +86,9 @@ class ScsiInquiryResponse private constructor() {
             return ScsiInquiryResponse().apply {
                 peripheralQualifier = b and 0xe0.toByte()
                 peripheralDeviceType = b and 0x1f.toByte()
-                isRemovableMedia = buffer.get().toInt() == 0x80
+                // LOCAL PATCH (docs/VENDOR_FIXES.md V31): the RMB bit. Upstream compared the
+                // signed byte (-128) with 0x80 (128), so every unit read as fixed.
+                isRemovableMedia = buffer.get().toInt() and 0x80 != 0
                 spcVersion = buffer.get()
                 responseDataFormat = buffer.get() and 0x7.toByte()
             }

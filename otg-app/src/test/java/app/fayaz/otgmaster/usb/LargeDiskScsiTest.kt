@@ -6,6 +6,8 @@ import me.jahnen.libaums.core.driver.scsi.ScsiBlockDevice
 import me.jahnen.libaums.core.usb.UsbCommunication
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.fail
+import me.jahnen.libaums.core.driver.scsi.commands.sense.MediaNotInserted
 import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -24,7 +26,7 @@ import java.nio.ByteOrder
 class LargeDiskScsiTest {
 
     /** [startingAnswers]: how many READ CAPACITY(10)s are answered 0xFFFFFFFF before the real size. */
-    private class BigDrive(val blocks: Long, var startingAnswers: Int = 0) : UsbCommunication {
+    private class BigDrive(val blocks: Long, var startingAnswers: Int = 0, val removable: Boolean = false) : UsbCommunication {
         /** Written blocks; unwritten ones read as [pattern]. */
         val written = HashMap<Long, ByteArray>()
         val opcodes = mutableListOf<Int>()
@@ -57,7 +59,10 @@ class LargeDiskScsiTest {
             val opcode = cbw[15].toInt() and 0xFF
             opcodes += opcode
             when (opcode) {
-                0x12 -> { pending += ByteArray(36); pending += csw(tag) }            // INQUIRY
+                0x12 -> {                                                             // INQUIRY
+                    pending += ByteArray(36).also { if (removable) it[1] = 0x80.toByte() }
+                    pending += csw(tag)
+                }
                 0x00 -> pending += csw(tag)                                           // TEST UNIT READY
                 0x25 -> {                                                             // READ CAPACITY(10)
                     val last = if (blocks - 1 > 0xFFFF_FFFFL || startingAnswers-- > 0) -1 else (blocks - 1).toInt()
@@ -184,6 +189,33 @@ class LargeDiskScsiTest {
         assertEquals(REPORTER_BLOCKS, dev.blocks)
         assertEquals(4, drive.opcodes.count { it == 0x25 })
         assertEquals(1, drive.opcodes.count { it == 0x9E })
+    }
+
+    @Test
+    fun `an empty card-reader slot that says 2^32 blocks to both commands is taken as no card`() {
+        // #259: Realtek 0bda:0306, a removable LUN, 0xFFFFFFFF to READ CAPACITY(10) four
+        // times and the same last block to READ CAPACITY(16). The old code opened it as a
+        // 2 TiB drive and every read at block 0 failed.
+        val drive = BigDrive(1L shl 32, removable = true)
+        try {
+            ScsiBlockDevice(drive, 0).init()
+            fail("expected MediaNotInserted")
+        } catch (_: MediaNotInserted) {
+        }
+    }
+
+    @Test
+    fun `a fixed disk of exactly 2^32 blocks still opens`() {
+        val drive = BigDrive(1L shl 32)
+        val dev = ScsiBlockDevice(drive, 0).also { it.init() }
+        assertEquals(1L shl 32, dev.blocks)
+    }
+
+    @Test
+    fun `a removable drive really over 2 TiB still opens`() {
+        val drive = BigDrive(REPORTER_BLOCKS, removable = true)
+        val dev = ScsiBlockDevice(drive, 0).also { it.init() }
+        assertEquals(REPORTER_BLOCKS, dev.blocks)
     }
 
     private fun expected(drive: BigDrive, lba: Long, count: Int): ByteArray {

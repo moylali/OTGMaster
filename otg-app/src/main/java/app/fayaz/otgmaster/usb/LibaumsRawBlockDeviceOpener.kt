@@ -9,7 +9,6 @@ import android.hardware.usb.UsbManager
 import android.util.Log
 import app.fayaz.otgmaster.block.RawBlockDevice
 import me.jahnen.libaums.core.driver.BlockDeviceDriverFactory
-import me.jahnen.libaums.core.driver.scsi.commands.sense.MediaNotInserted
 import me.jahnen.libaums.core.usb.UsbCommunicationFactory
 import java.io.IOException
 
@@ -89,11 +88,13 @@ class LibaumsRawBlockDeviceOpener(private val context: Context) {
         try {
             val maxLun = ByteArray(1)
             communication.controlTransfer(0xA1, 0xFE, 0, candidate.usbInterface.id, maxLun, 1)
-            val lunCount = maxLun[0].toInt().coerceAtLeast(0)
+            // Bulk-Only allows LUNs 0 to 15; anything else in this byte is noise.
+            val lunCount = maxLun[0].toInt().coerceIn(0, 15)
 
-            for (lun in 0..lunCount) {
-                val driver = BlockDeviceDriverFactory.createBlockDevice(communication, lun.toByte())
-                try {
+            return pickLun(
+                lunCount + 1,
+                open = { lun ->
+                    val driver = BlockDeviceDriverFactory.createBlockDevice(communication, lun.toByte())
                     Log.i(TAG, "Initializing LUN $lun")
                     driver.init()
                     Log.i(TAG, "Initialized LUN $lun: blockSize=${driver.blockSize}, blocks=${driver.blocks}")
@@ -114,27 +115,49 @@ class LibaumsRawBlockDeviceOpener(private val context: Context) {
                                 android.os.Build.VERSION.RELEASE, System.getProperty("os.version"),
                             )
                     )
-                    val blockDevice = LibaumsRawBlockDevice(
+                    LibaumsRawBlockDevice(
                         driver,
                         communication,
                         rememberedTransferBytes = quirks.transferBytes(device.vendorId, device.productId),
                         onTransferSizeLowered = { quirks.remember(device.vendorId, device.productId, it) },
+                        describeWhenStuck = { describeStuck(device) },
                     )
-                    // Before the device is handed out, so the size is settled with
-                    // nothing mounted on top of it. See probeTransferSize.
-                    blockDevice.probeTransferSize()
-                    return blockDevice
-                } catch (_: MediaNotInserted) {
-                    Log.i(TAG, "No media inserted in LUN $lun")
-                    continue
-                }
-            }
-
-            throw IOException("no media inserted in any logical unit")
+                },
+                // Before the device is handed out, so the size is settled with
+                // nothing mounted on top of it. See probeTransferSize.
+                reads = { it.probeTransferSize() },
+                log = { app.fayaz.otgmaster.OtgMasterState.log(it) },
+            )
         } catch (error: Exception) {
             communication.close()
             throw error
         }
+    }
+
+    /**
+     * What Android sees of [device] once it has stopped answering: whether it is still
+     * attached at the same address, whether Android itself has a removable volume mounted
+     * (its own mount takes the drive back), and the drive's USB version and interfaces (a
+     * UAS interface beside Bulk-Only says the kernel could have claimed it). No names or
+     * serial numbers: the count and states are enough to tell the cases apart.
+     */
+    private fun describeStuck(device: UsbDevice): String {
+        val now = usbManager.deviceList.values
+        val same = now.any { it.deviceName == device.deviceName }
+        val sameModel = now.count { it.vendorId == device.vendorId && it.productId == device.productId }
+        val attached = when {
+            same -> "still attached at the same address"
+            sameModel > 0 -> "attached again at a new address"
+            else -> "no longer attached"
+        }
+        val volumes = runCatching {
+            context.getSystemService(android.os.storage.StorageManager::class.java).storageVolumes
+                .filter { it.isRemovable }.map { it.state }
+        }.getOrDefault(emptyList())
+        val androidVolumes = if (volumes.isEmpty()) "no removable volume" else
+            "removable volumes ${volumes.joinToString()}"
+        return "after the failure Android says: the drive is $attached; $androidVolumes; " +
+            "USB ${device.version}, ${UsbDeviceDescriber.interfaceSummary(device)}"
     }
 
     private fun UsbDevice.supportedMassStorageInterfaces(): List<InterfaceCandidate> {

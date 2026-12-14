@@ -273,6 +273,56 @@ class DriveFormatterTest {
         }
     }
 
+    @Test fun anEncryptInterruptedAfterItsHeadersLeavesAVolumeTheAppCallsEmpty() {
+        // #273 to #275 (Galaxy Z Fold 6): Encrypt failed partway with MAX_RECOVERY_ATTEMPTS,
+        // then the password opened the volume and the app said only "Filesystem not
+        // recognized". The headers go on first, so a drive that drops out during the zero
+        // pass leaves a volume that unlocks and holds nothing. The app must be able to tell
+        // that case apart, from what it reads after the unlock.
+        assumeTrue("gcc not available", nativeReady)
+        val f = fat32WithFiles(80, 1, "PLAIN")
+        ImageDevice(f).use { image ->
+            val dataStart = 256L       // VeraCrypt's data area begins 128 KiB in
+            val backupStart = image.blockCount - 256
+            var dataBytes = 0L
+            val dropsOut = object : RawBlockDevice by image {
+                override fun writeBlocks(startBlock: Long, data: ByteArray) {
+                    if (startBlock in dataStart until backupStart) {
+                        dataBytes += data.size
+                        if (dataBytes > (1L shl 20)) throw java.io.IOException("the drive dropped off the bus")
+                    }
+                    image.writeBlocks(startBlock, data)
+                }
+                override fun close() {}
+            }
+            try {
+                DriveFormatter.encrypt(dropsOut, PASSWORD.toCharArray(), 1, VeraCryptCipher.AES,
+                    VeraCryptHash.SHA512, DriveFormatter.Filesystem.EXFAT, "Secret", full = true)
+                throw AssertionError("the interrupted encrypt finished")
+            } catch (_: java.io.IOException) {
+            }
+        }
+        ImageDevice(f).use { dev ->
+            val candidate = VolumeCandidate("image", 0, dev.blockCount, ContainerType.VERACRYPT)
+            val vol = VeraCryptUnlocker().unlock(dev, candidate, PASSWORD.toCharArray(), pim = 1,
+                cipher = VeraCryptCipher.AES, hash = VeraCryptHash.SHA512)
+            assertEquals(app.fayaz.otgmaster.fs.DetectedFilesystem.Unknown, app.fayaz.otgmaster.fs.FilesystemDetector.detect(vol))
+            assertTrue("an interrupted Encrypt's volume reads as empty", app.fayaz.otgmaster.fs.FilesystemDetector.looksEmpty(vol))
+        }
+        // The control: a finished Encrypt is not called empty.
+        val done = fat32WithFiles(80, 1, "PLAIN")
+        ImageDevice(done).use { dev ->
+            DriveFormatter.encrypt(dev, PASSWORD.toCharArray(), 1, VeraCryptCipher.AES, VeraCryptHash.SHA512,
+                DriveFormatter.Filesystem.EXFAT, "Secret", full = false)
+        }
+        ImageDevice(done).use { dev ->
+            val candidate = VolumeCandidate("image", 0, dev.blockCount, ContainerType.VERACRYPT)
+            val vol = VeraCryptUnlocker().unlock(dev, candidate, PASSWORD.toCharArray(), pim = 1,
+                cipher = VeraCryptCipher.AES, hash = VeraCryptHash.SHA512)
+            assertFalse(app.fayaz.otgmaster.fs.FilesystemDetector.looksEmpty(vol))
+        }
+    }
+
     @Test fun encryptRefusesASizeItsFilesystemCannotTakeBeforeWritingAnything() {
         assumeTrue("gcc not available", nativeReady)
         // 20 MiB is too small for FAT32; the drive must be left exactly as it was.

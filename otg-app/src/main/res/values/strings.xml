@@ -254,7 +254,9 @@
     <string name="log_detected_filesystem">Detected filesystem: %1$s</string>
     <string name="log_cannot_mount_reason">Cannot mount: %1$s</string>
     <string name="log_filesystem_unrecognized">Filesystem not recognized. Trying to mount it anyway.</string>
-    <string name="log_unrecognized_fs_not_mounted">Could not mount this filesystem. Supported: FAT32, exFAT, NTFS, ext4 and APFS.</string>
+    <string name="log_unrecognized_fs_not_mounted">Could not mount this filesystem. Supported: FAT32, exFAT, NTFS, ext2, ext3, ext4, APFS and HFS+.</string>
+    <string name="unlock_volume_empty">The password is right, but this volume is empty: it holds no filesystem. An Encrypt that was interrupted leaves a drive like this. Run Encrypt on the drive again.</string>
+    <string name="unlock_filesystem_unrecognized">The password is right, but OTG Master can\'t open the filesystem inside. If Encrypt on this drive was interrupted, run Encrypt again.</string>
     <string name="log_failed_to_mount">Failed to mount %1$s: %2$s</string>
     <string name="log_mounted_successfully">Mounted %1$s. Root capacity: %2$d MB</string>
     <string name="log_volume_not_encrypted">%1$s is not encrypted: it holds a plain %2$s filesystem, so there is nothing to unlock.</string>
@@ -330,6 +332,7 @@
     <string name="operation_format_done">Formatted as %1$s and mounted.</string>
     <string name="operation_encrypt_done">Encrypted (%1$s, %2$s) with %3$s inside. Unlock it now with the password, PIM and keyfiles you chose, to check they open it before you copy anything onto it.</string>
     <string name="operation_failed">Failed: %1$s</string>
+    <string name="operation_failed_write_protected">This drive is write-protected: it refuses every write, so it can\'t be formatted or encrypted. If it has a lock switch, slide it to unlocked. A worn-out flash drive often locks itself read-only for good, and its files can still be read.</string>
     <string name="log_format_started">Format %1$s (%2$s, %3$s) started</string>
     <string name="log_format_done">Formatted %1$s as %2$s in %3$d s</string>
     <string name="log_encrypt_started">Encrypt %1$s (%2$s / %3$s, %4$s, %5$s) started</string>
