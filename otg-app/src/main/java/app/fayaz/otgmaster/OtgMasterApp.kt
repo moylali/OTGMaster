@@ -12,11 +12,16 @@ import app.fayaz.otgmaster.engine.OtgEngineClient
 class OtgMasterApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        val ui = processName().endsWith(":ui")
+        CrashRecord.install(this, if (ui) "screens'" else "engine's")
         Feedback.source = OtgFeedbackSource(this)
         app.fayaz.otgmaster.engine.MountCoordinator.init(this)
         // The screens' process (slice 6): it keeps the engine's process at its own rank while it has a screen.
-        if (processName().endsWith(":ui")) {
+        if (ui) {
             registerActivityLifecycleCallbacks(app.fayaz.otgmaster.engine.EngineHoldService.Holder(this))
+        } else {
+            // The engine's log is the one Report issue sends.
+            CrashRecord.takeAndLog(this) { OtgMasterState.log(it) }
         }
     }
 
