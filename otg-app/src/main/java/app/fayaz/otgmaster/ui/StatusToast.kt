@@ -32,7 +32,7 @@ fun StatusToast(message: String?, isSuccess: Boolean, onDismiss: (String) -> Uni
     ) {
         message?.let { msg ->
             LaunchedEffect(msg) {
-                delay(2500)
+                delay(toastMillis(msg))
                 onDismiss(msg)
             }
             Surface(
@@ -50,3 +50,11 @@ fun StatusToast(message: String?, isSuccess: Boolean, onDismiss: (String) -> Uni
         }
     }
 }
+
+/**
+ * How long [message] stays up: 2.5 s for a short note, plus reading time for a longer one, up to
+ * 10 s. A fixed 2.5 s hid the 180-character explanation of an empty volume (#275) before it
+ * could be read.
+ */
+internal fun toastMillis(message: String): Long =
+    (2500L + 50L * (message.length - 40).coerceAtLeast(0)).coerceAtMost(10_000L)
