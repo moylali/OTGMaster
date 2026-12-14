@@ -402,6 +402,25 @@ Vendored fork of [magnusja/libaums](https://github.com/magnusja/libaums).
 | `FatFile` | V28: a length or write past 0xFFFFFFFF bytes is refused with an IOException before anything is allocated, instead of the size wrapping modulo 4 GiB. `Fat32GrowTest` | see below |
 | `FAT` | V29: `getChain` stops at a cluster the chain has already named, so a looping chain ends instead of growing until the process runs out of memory. `Fat32CorruptChainTest` | see below |
 | `FAT`, `Fat32FileSystem` | V30: free space when FSInfo holds no usable free cluster count (0xFFFFFFFF, "unknown", or a count past the volume): counted from FAT[0] once, kept in step by `alloc` and `free`, never written back. Upstream showed -1 cluster (0 B free) or terabytes. `Fat32FreeSpaceTest`, all three fail on the old code | see below |
+| `ScsiInquiryResponse`, `ScsiBlockDevice` | V31: the removable-medium bit is read correctly (upstream compared the signed byte with 0x80, so every unit read as fixed), and a removable unit that says its last block is 0xFFFFFFFF to both READ CAPACITY commands is taken as an empty card slot (`MediaNotInserted`). `LargeDiskScsiTest`, the empty-slot case fails on the old code | see below |
+
+## V31: an empty card-reader slot opened as a 2 TiB drive
+
+Issue #259 (moto g 2025, Realtek 0bda:0306 "USB3.0-CRW", two LUNs): READ CAPACITY(10)
+answered 0xFFFFFFFF four times, V23 then asked READ CAPACITY(16), which gave the same last
+block, 0xFFFFFFFF, so the unit opened as 4,294,967,296 blocks and every read at block 0
+failed. A drive really over 2 TiB answers READ CAPACITY(16) with a larger last block; one
+that repeats 0xFFFFFFFF is a slot with nothing in it. A unit whose INQUIRY sets the RMB bit
+and answers that way now throws `MediaNotInserted`, and the opener moves to the next slot
+(`LunPicker`). A fixed disk of exactly 2^32 blocks still opens.
+
+The check needed the RMB bit, and `ScsiInquiryResponse` never had it: it compared
+`buffer.get().toInt()` (-128 for 0x80) with 0x80, so `isRemovableMedia` was always false.
+Nothing else in the project reads it.
+
+`LargeDiskScsiTest`: the removable 2^32-block unit throws `MediaNotInserted` (on the old
+code it opened); a fixed 2^32-block disk and a removable 5,860,532,224-block disk still
+open with their sizes.
 
 ## V30: a card Android formatted showed 0 B free
 

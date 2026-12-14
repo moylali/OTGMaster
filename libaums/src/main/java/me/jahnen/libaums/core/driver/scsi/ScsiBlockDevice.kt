@@ -33,6 +33,7 @@ import me.jahnen.libaums.core.driver.scsi.commands.ScsiReadCapacityResponse
 import me.jahnen.libaums.core.driver.scsi.commands.ScsiTestUnitReady
 import me.jahnen.libaums.core.driver.scsi.commands.ScsiWrite10
 import me.jahnen.libaums.core.driver.scsi.commands.sense.InitRequired
+import me.jahnen.libaums.core.driver.scsi.commands.sense.MediaNotInserted
 import me.jahnen.libaums.core.driver.scsi.commands.sense.NotReadyTryAgain
 import me.jahnen.libaums.core.driver.scsi.commands.sense.UnitAttention
 import me.jahnen.libaums.core.driver.scsi.commands.sense.ScsiRequestSense
@@ -189,6 +190,16 @@ class ScsiBlockDevice(private val usbCommunication: UsbCommunication, private va
             transferCommand(ScsiReadCapacity16(lun = lun), buffer16)
             buffer16.clear()
             val capacity16 = ScsiReadCapacity16Response.read(buffer16)
+            if (inquiryResponse.isRemovableMedia && capacity16.lastBlockAddress == 0xFFFF_FFFFL) {
+                // LOCAL PATCH (docs/VENDOR_FIXES.md V31): an empty card-reader slot. Issue
+                // #259's Realtek reader (0bda:0306) said 0xFFFFFFFF to READ CAPACITY(10) four
+                // times and the same last block to READ CAPACITY(16): no larger, so not a
+                // drive over 2 TiB, and every read at block 0 then failed. A removable-medium
+                // unit of exactly 2^32 blocks is taken as "no card", so the next slot is tried.
+                UsbDiagnostics.report("libaums: LUN $lun says its last block is 0xFFFFFFFF to " +
+                    "READ CAPACITY(10) and (16) alike; taking it as an empty card slot")
+                throw MediaNotInserted(null)
+            }
             blockSize = capacity16.blockLength
             blocks = capacity16.blockCount
             UsbDiagnostics.report("libaums: over 2 TiB; READ CAPACITY(16) says $blocks blocks of $blockSize B")

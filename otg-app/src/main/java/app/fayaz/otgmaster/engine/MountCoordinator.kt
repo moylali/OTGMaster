@@ -356,6 +356,12 @@ object MountCoordinator {
         class Mounted(val drive: MountedDrive) : UnlockOutcome
         /** Not mounted, and the log says why: no container, or a filesystem that could not mount. */
         data object NotMounted : UnlockOutcome
+        /**
+         * The password opened the volume, but no filesystem it holds could be mounted.
+         * [message] says so on screen: up to 0.5.4 only the log did, and the unlock form
+         * looked as if Unlock & Mount had done nothing (#275).
+         */
+        class NoFilesystem(val message: String) : UnlockOutcome
     }
 
     class UnlockRequest(
@@ -498,14 +504,21 @@ object MountCoordinator {
             throw e   // an unlock failure, reported (and cached credentials dropped) by the caller
         } catch (e: Exception) {
             android.util.Log.e("OTG_MOUNT", "Failed to mount file system", e)
+            // Read before the close below: an interrupted Encrypt leaves a volume of zeros.
+            val empty = detected is DetectedFilesystem.Unknown &&
+                runCatching { FilesystemDetector.looksEmpty(decryptedDevice) }.getOrDefault(false)
             // S01: release the volume key held by the decrypted device (its close
             // leaves the USB connection alone).
             runCatching { decryptedDevice.close() }
-            log(if (detected is DetectedFilesystem.Unknown)
-                appContext.getString(R.string.log_unrecognized_fs_not_mounted)
-            else
-                appContext.getString(R.string.log_failed_to_mount, detected.displayName, e.reason()))
-            return UnlockOutcome.NotMounted
+            if (detected !is DetectedFilesystem.Unknown) {
+                log(appContext.getString(R.string.log_failed_to_mount, detected.displayName, e.reason()))
+                return UnlockOutcome.NotMounted
+            }
+            log(appContext.getString(R.string.log_unrecognized_fs_not_mounted))
+            val message = appContext.getString(
+                if (empty) R.string.unlock_volume_empty else R.string.unlock_filesystem_unrecognized)
+            log(message)
+            return UnlockOutcome.NoFilesystem(message)
         }
         // Stable across mounts, so a companion app's persisted folder grant
         // still resolves next time (see ExtensionContract).
@@ -785,8 +798,13 @@ object MountCoordinator {
 
     private fun operationFailed(title: String, e: Exception) {
         log(appContext.getString(R.string.log_operation_failed, title, e.message ?: e.javaClass.simpleName))
+        // A write-protected drive (#239) said only "Medium is read/write protected" deep in
+        // a transfer error, which left its owner retrying a Format that could never work.
+        val writeProtected = generateSequence<Throwable>(e) { it.cause }.take(8)
+            .any { it is app.fayaz.otgmaster.usb.DriveWriteProtectedException }
         driveOperation.value = app.fayaz.otgmaster.ui.DriveOperation(title, "", null, finished = true,
-            error = appContext.getString(R.string.operation_failed, e.message ?: e.javaClass.simpleName))
+            error = if (writeProtected) appContext.getString(R.string.operation_failed_write_protected)
+                else appContext.getString(R.string.operation_failed, e.message ?: e.javaClass.simpleName))
         screen?.devicesChanged()
     }
 
@@ -1702,6 +1720,7 @@ object MountCoordinator {
                             r.readOnly, r.protectHidden, r.veraCryptHeaders, r.useBackupHeader,
                             onProtectionTriggered = ::hiddenProtectionTriggered,
                         ))
+                        if (outcome is UnlockOutcome.NoFilesystem) return@withLock ScreenUnlockResult.Failed(outcome.message)
                         if (outcome !is UnlockOutcome.Mounted) return@withLock ScreenUnlockResult.NotMounted
                         withContext(Dispatchers.Main) { afterUnlock(r, outcome.drive, deviceDisplayName) }
                     } catch (e: Exception) {

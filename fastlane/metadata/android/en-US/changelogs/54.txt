@@ -1,6 +1,7 @@
-• Fixed: LUKS2 drives encrypted on Linux with 4096-byte sectors did not open, or opened with damaged files
+• New: Mac drives formatted HFS+ open read-only
+• Fixed: LUKS2 drives from Linux with 4096-byte sectors did not open, or showed damaged files
 • Fixed: some BitLocker drives from Windows opened as FAT32 without asking for the password
-• New: Mac drives formatted HFS+ (Mac OS Extended) open read-only
-• Fixed: a file could fail to open as "busy" during a long copy to the drive
-• Fixed: a drive unplugged while the app was closed stayed listed as mounted
-• New: a new app icon, a USB-C flash drive
+• Fixed: card readers with several slots find a card in any slot
+• Fixed: a write-protected drive, or a volume an interrupted Encrypt left empty, now says so
+• Fixed: "busy" errors in long copies; unplugged drives staying listed
+• New: app icon

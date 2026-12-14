@@ -255,7 +255,9 @@
     <string name="log_detected_filesystem">Sistema de arquivos detectado: %1$s</string>
     <string name="log_cannot_mount_reason">Não é possível montar: %1$s</string>
     <string name="log_filesystem_unrecognized">Sistema de arquivos não reconhecido. Tentando montá-lo mesmo assim.</string>
-    <string name="log_unrecognized_fs_not_mounted">Não foi possível montar este sistema de arquivos. Sistemas compatíveis: FAT32, exFAT, NTFS, ext4 e APFS.</string>
+    <string name="log_unrecognized_fs_not_mounted">Não foi possível montar este sistema de arquivos. Sistemas compatíveis: FAT32, exFAT, NTFS, ext2, ext3, ext4, APFS e HFS+.</string>
+    <string name="unlock_volume_empty">A senha está correta, mas este volume está vazio: não há sistema de arquivos dentro. Uma criptografia interrompida deixa a unidade assim. Use Criptografar na unidade de novo.</string>
+    <string name="unlock_filesystem_unrecognized">A senha está correta, mas o OTG Master não consegue abrir o sistema de arquivos que está dentro. Se a criptografia desta unidade foi interrompida, use Criptografar de novo.</string>
     <string name="log_failed_to_mount">Falha ao montar %1$s: %2$s</string>
     <string name="log_mounted_successfully">Montagem de %1$s concluída. Capacidade do volume raiz: %2$d MB</string>
     <string name="log_volume_not_encrypted">%1$s não está criptografado: contém um sistema de arquivos %2$s sem criptografia, portanto não há nada a desbloquear.</string>
@@ -331,6 +333,7 @@
     <string name="operation_format_done">Formatado como %1$s e montado.</string>
     <string name="operation_encrypt_done">Volume criptografado (%1$s, %2$s) com %3$s em seu interior. Desbloqueie-o agora com a senha, o PIM e os arquivos de chave escolhidos para confirmar que permitem abrir o volume antes de copiar qualquer dado para ele.</string>
     <string name="operation_failed">Falha: %1$s</string>
+    <string name="operation_failed_write_protected">Esta unidade está protegida contra gravação: ela recusa qualquer gravação, então não pode ser formatada nem criptografada. Se tiver uma chave de bloqueio, mova-a para a posição destravada. Um pen drive desgastado costuma se travar como somente leitura de vez, e os arquivos ainda podem ser lidos.</string>
     <string name="log_format_started">Iniciada a formatação de %1$s (%2$s, %3$s)</string>
     <string name="log_format_done">%1$s formatada como %2$s em %3$d s</string>
     <string name="log_encrypt_started">Iniciada a criptografia de %1$s (%2$s / %3$s, %4$s, %5$s)</string>
