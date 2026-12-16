@@ -311,8 +311,11 @@ class Mount:
 
     def __enter__(self):
         if self.fs == "apfs":
-            self.mnt = os.path.join(self.work, "mnt")
-            os.makedirs(self.mnt)
+            # Not under self.work: Ubuntu's AppArmor profile for fusermount3 allows FUSE
+            # mounts only under $HOME, /mnt, /media, /tmp and /run/user/<uid>, so a mount
+            # point beside images on a drive under /run/media is refused (EACCES).
+            run_user = f"/run/user/{os.getuid()}"
+            self.mnt = tempfile.mkdtemp(prefix="otg-apfs-", dir=run_user if os.path.isdir(run_user) else None)
             r = run(os.environ["APFS_FUSE"], "-r", self.password, self.img, self.mnt)
             if r.returncode != 0:
                 raise RuntimeError(f"apfs-fuse could not mount: {(r.stdout + r.stderr).strip()[:300]}")
@@ -338,6 +341,10 @@ class Mount:
     def __exit__(self, *exc):
         if self.fs == "apfs":
             run("fusermount", "-u", self.mnt)
+            try:
+                os.rmdir(self.mnt)
+            except OSError:
+                pass
         elif self.dev:
             run("udisksctl", "unmount", "-b", self.dev, "--no-user-interaction")
             run("udisksctl", "loop-delete", "-b", self.dev, "--no-user-interaction")
