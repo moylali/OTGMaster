@@ -127,6 +127,7 @@ DEV=""
 PARTIAL=""
 cleanup() {
     [[ -n "$PARTIAL" && -d "$PARTIAL" ]] && rm -rf "$PARTIAL"
+    [[ -n "${NEW:-}" && -d "$NEW" ]] && rm -rf "$NEW"
     mountpoint -q "$MNT" 2>/dev/null && umount "$MNT"
     [[ -d "$MNT" ]] && rmdir "$MNT" 2>/dev/null
     case "$OPENED" in
@@ -296,7 +297,9 @@ fi
 
 # --- compare ---------------------------------------------------------------
 [[ -d "$DIR" ]] || die "no baseline at $DIR — take one with 'snapshot' first."
-NEW=$(mktemp -d)
+# Beside the baselines, not in /tmp: the store is the test-data drive, and /tmp is RAM
+# that spills to the laptop's swap. Removed on exit (it used to be left behind).
+NEW=$(mktemp -d -p "$STORE" .compare-XXXXXX)
 echo "Capturing current state..."
 dump_metadata "$NEW/meta"
 (( META_ONLY == 0 )) && dump_contents "$NEW"
