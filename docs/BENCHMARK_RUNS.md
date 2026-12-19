@@ -33,6 +33,14 @@ to a row here.
 
 ---
 
+## Commit hashes after the merge of #301
+
+Rebase-merged, one commit: the version bump after the v0.5.5 tag.
+
+| In the PR | On `main` | |
+|---|---|---|
+| `275cc50` | `6d6d4a1` | chore: bump to 0.5.6 (55) after the v0.5.5 tag |
+
 ## Commit hashes after the merge of #300
 
 Rebase-merged, one commit: the v0.5.5 regression report and the 0.5.5 matrix runs. `v0.5.5` is tagged on `5cc8cea`.
