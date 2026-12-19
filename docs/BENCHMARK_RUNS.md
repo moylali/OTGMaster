@@ -33,6 +33,14 @@ to a row here.
 
 ---
 
+## Commit hashes after the merge of #300
+
+Rebase-merged, one commit: the v0.5.5 regression report and the 0.5.5 matrix runs. `v0.5.5` is tagged on `5cc8cea`.
+
+| In the PR | On `main` | |
+|---|---|---|
+| `8cd654c` | `5cc8cea` | docs: v0.5.5 regression report and the 0.5.5 matrix runs (tagged `v0.5.5`) |
+
 ## Commit hashes after the merge of #293
 
 Rebase-merged, one commit: the hash tables for #277 and #290. `acc6b13` is the commit the 0.5.5 matrix below ran.
