@@ -59,6 +59,29 @@ MiB = 1 << 20
 EXFAT_UNOWNED_LIMIT = MiB
 FS_BLKID = {"fat32": "vfat", "exfat": "exfat", "ntfs": "ntfs", "ext2": "ext2", "ext3": "ext3", "ext4": "ext4"}
 READ_ONLY = ("apfs", "ext2", "ext3")
+# Superblock bytes a mount by Android's vold rewrites on a plain ext2/ext3 partition:
+# s_mtime, s_wtime, s_mnt_count (0x2C-0x35) and s_kbytes_written (0x178-0x17F), offsets
+# from the superblock at byte 1024. Some phones (OnePlus 7, Pixel 7 Pro) mount the
+# drive's plain partitions as soon as the app ejects it; the run script unmounts them,
+# but the times and the mount count are already written. Measured 12-14 and 12-17 on
+# D3EXT2/D3EXT3: exactly these 10 bytes, s_mtime at the second of the eject.
+VOLD_EXT_SB = set(range(1024 + 0x2C, 1024 + 0x36)) | set(range(1024 + 0x178, 1024 + 0x180))
+
+
+def vold_mount_only(vol, build, label, base0):
+    """True if the read volume's first MiB differs from the built image's only in
+    VOLD_EXT_SB, and the built image is the one the baseline was taken from."""
+    ref = os.path.join(build, f"{label}.plain.img")
+    if not os.path.exists(ref):
+        ref = os.path.join(build, f"{label}.img")
+    if not os.path.exists(ref):
+        return False
+    with open(vol, "rb") as a, open(ref, "rb") as b:
+        x, y = a.read(MiB), b.read(MiB)
+    if hashlib.sha256(y).hexdigest() != base0 or len(x) != len(y):
+        return False
+    diff = {i for i in range(len(x)) if x[i] != y[i]}
+    return bool(diff) and diff <= VOLD_EXT_SB
 # Entries a filesystem or the OS that filled it keeps outside BENCH/, which no run made.
 SYSTEM = {
     "ext2": {"lost+found"}, "ext3": {"lost+found"}, "ext4": {"lost+found"},
@@ -311,8 +334,11 @@ class Mount:
 
     def __enter__(self):
         if self.fs == "apfs":
-            self.mnt = os.path.join(self.work, "mnt")
-            os.makedirs(self.mnt)
+            # Not under self.work: Ubuntu's AppArmor profile for fusermount3 allows FUSE
+            # mounts only under $HOME, /mnt, /media, /tmp and /run/user/<uid>, so a mount
+            # point beside images on a drive under /run/media is refused (EACCES).
+            run_user = f"/run/user/{os.getuid()}"
+            self.mnt = tempfile.mkdtemp(prefix="otg-apfs-", dir=run_user if os.path.isdir(run_user) else None)
             r = run(os.environ["APFS_FUSE"], "-r", self.password, self.img, self.mnt)
             if r.returncode != 0:
                 raise RuntimeError(f"apfs-fuse could not mount: {(r.stdout + r.stderr).strip()[:300]}")
@@ -338,6 +364,10 @@ class Mount:
     def __exit__(self, *exc):
         if self.fs == "apfs":
             run("fusermount", "-u", self.mnt)
+            try:
+                os.rmdir(self.mnt)
+            except OSError:
+                pass
         elif self.dev:
             run("udisksctl", "unmount", "-b", self.dev, "--no-user-interaction")
             run("udisksctl", "loop-delete", "-b", self.dev, "--no-user-interaction")
@@ -388,7 +418,12 @@ def verify_part(p, build, images, meta, accept, work_root):
             changed = sum(1 for a, b in zip(base, now) if a != b) + abs(len(base) - len(now))
             row["changed"] = f"{changed} MiB"
             if changed and fs in READ_ONLY:
-                fail(f"{changed} MiB changed on a partition the app must never write")
+                if (changed == 1 and base[0] != now[0] and p["container"] == "plain"
+                        and fs in ("ext2", "ext3") and vold_mount_only(vol, build, label, base[0])):
+                    row["notes"].append("Android mount: only s_mtime, s_wtime, s_mnt_count and "
+                                        "s_kbytes_written changed (vold, after the eject)")
+                else:
+                    fail(f"{changed} MiB changed on a partition the app must never write")
 
         # 3. structure
         if fs == "apfs":
