@@ -22,6 +22,9 @@ object UasNative {
     external fun clearHalt(fd: Int, endpoint: Int): Int
     external fun resetDevice(fd: Int): Int
 
+    /** The kernel driver bound to [interfaceNumber] ("uas", "usb-storage"), or null for none. */
+    external fun kernelDriver(fd: Int, interfaceNumber: Int): String?
+
     /**
      * @param result receives, in order: the status URB's status and length, the data
      *   URB's, the command URB's, and the index of the URB a submit failed on (or -1)

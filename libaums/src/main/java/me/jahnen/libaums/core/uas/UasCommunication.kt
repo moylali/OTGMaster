@@ -89,7 +89,9 @@ class UasCommunication(
         val dataEndpoint = if (dataIn) pipes.dataIn else pipes.dataOut
         val ret = UasNative.exchange(fd(), pipes.command, commandIu, pipes.status, status,
             dataEndpoint, data, dataOffset, dataLength, tag, timeoutMs, result)
-        if (ret == -UasNative.ETIMEDOUT) throw UasTimeout("UAS: no answer in $timeoutMs ms (tag $tag)")
+        if (ret == -UasNative.ETIMEDOUT) {
+            throw UasTimeout("UAS: no answer in $timeoutMs ms (tag $tag; ${urbStates(dataLength)})")
+        }
         if (ret < 0) {
             val stage = when (result[6]) { 0 -> "status"; 1 -> "data"; 2 -> "command"; else -> "reap" }
             throw IOException("UAS: $stage URB failed, errno ${-ret}")
@@ -107,6 +109,16 @@ class UasCommunication(
         }
         return UasTransport.Result(statusLength = result[1], dataLength = result[3])
     }
+
+    /**
+     * How each URB of the last exchange ended, for the log: 0 is a completed transfer;
+     * a URB discarded at the timeout ends with -104 (ECONNRESET) or -2 (ENOENT). So
+     * "command 0/32 B" with the others discarded means the drive took the Command IU and
+     * never answered it, and a discarded command means it did not even take that.
+     */
+    private fun urbStates(dataLength: Int): String =
+        "command ${result[4]}/${result[5]} B, status ${result[0]}/${result[1]} B" +
+            if (dataLength > 0) ", data ${result[2]}/${result[3]} B" else ""
 
     override fun clearHalt(endpointAddress: Int) {
         val r = UasNative.clearHalt(fd(), endpointAddress)

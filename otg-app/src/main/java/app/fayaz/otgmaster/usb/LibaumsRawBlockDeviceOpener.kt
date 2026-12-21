@@ -15,6 +15,7 @@ import me.jahnen.libaums.core.driver.scsi.TransportGaveUp
 import me.jahnen.libaums.core.uas.UasBlockDevice
 import me.jahnen.libaums.core.uas.UasCommunication
 import me.jahnen.libaums.core.uas.UasDescriptors
+import me.jahnen.libaums.core.uas.UasNative
 import me.jahnen.libaums.core.usb.UsbCommunication
 import me.jahnen.libaums.core.usb.UsbCommunicationFactory
 import java.io.IOException
@@ -84,16 +85,37 @@ class LibaumsRawBlockDeviceOpener(private val context: Context) {
     val notOpened = mutableListOf<String>()
 
     private fun open(device: UsbDevice, candidate: InterfaceCandidate): RawBlockDevice {
-        val communication = UsbCommunicationFactory.createUsbCommunication(
-            usbManager,
-            device,
-            candidate.usbInterface,
-            candidate.outEndpoint,
-            candidate.inEndpoint,
-        )
-
         // The drive's UAS setting on the same interface, if it has one. See openOverUas.
+        // Probed before anything claims the interface: a claim takes it from the kernel
+        // driver, and the probe asks which driver that is.
         val uasSetting = device.uasSettingOf(candidate.usbInterface.id)
+        val probe = uasSetting?.let { probeUas(device, it) }
+        var uasError: Exception? = null
+        if (uasSetting != null && probe?.kernelDriver == "uas") {
+            // Android's uas driver binds only when the host has streams and the kernel does
+            // not list the drive as having broken UAS, so UAS is known to work here; and a
+            // drive like #304's answers nothing over Bulk-Only once uas has used it. Bulk-Only
+            // is opened only if UAS fails.
+            try {
+                return openOverUas(device, uasSetting, probe.raw, first = true)
+            } catch (e: Exception) {
+                app.fayaz.otgmaster.OtgMasterState.log("USB: UAS failed (${app.fayaz.otgmaster.reasonOf(e)}); trying Bulk-Only")
+                uasError = e
+            }
+            return openBulkOnly(device, candidate, uasSetting = null, earlier = uasError)
+        }
+        return openBulkOnly(device, candidate, uasSetting, earlier = null)
+    }
+
+    /**
+     * The Bulk-Only open. With [uasSetting], a drive that does not answer gets a short
+     * budget and then UAS; [earlier] is a UAS failure to report beside this one's.
+     */
+    private fun openBulkOnly(
+        device: UsbDevice, candidate: InterfaceCandidate, uasSetting: UsbInterface?, earlier: Exception?,
+        communication: UsbCommunication = UsbCommunicationFactory.createUsbCommunication(
+            usbManager, device, candidate.usbInterface, candidate.outEndpoint, candidate.inEndpoint),
+    ): RawBlockDevice {
         var lunCount = 0
         try {
             val maxLun = ByteArray(1)
@@ -126,10 +148,35 @@ class LibaumsRawBlockDeviceOpener(private val context: Context) {
             )
         } catch (error: Exception) {
             communication.close()
+            earlier?.let { error.addSuppressed(it) }
             if (error is TransportGaveUp && lunCount == 0 && uasSetting != null) {
-                return openOverUas(device, uasSetting, error)
+                return try {
+                    openOverUas(device, uasSetting, probeUas(device, uasSetting).raw, first = false)
+                } catch (e: Exception) {
+                    e.addSuppressed(error)
+                    throw e
+                }
             }
             throw error
+        }
+    }
+
+    private class UasProbe(val kernelDriver: String?, val raw: ByteArray?)
+
+    /**
+     * Which kernel driver has the drive's interface, and its raw descriptors, read on a
+     * connection of their own before anything claims the interface. The driver goes to the
+     * log for every drive that offers UAS, since it decides which transport goes first.
+     */
+    private fun probeUas(device: UsbDevice, setting: UsbInterface): UasProbe {
+        val c = usbManager.openDevice(device) ?: return UasProbe(null, null)
+        return try {
+            val driver = runCatching { UasNative.kernelDriver(c.fileDescriptor, setting.id) }.getOrNull()
+            app.fayaz.otgmaster.OtgMasterState.log("USB: the drive offers UAS (interface ${setting.id}, setting " +
+                "${setting.alternateSetting}); kernel driver on it: ${driver ?: "none"}")
+            UasProbe(driver, c.rawDescriptors)
+        } finally {
+            c.close()
         }
     }
 
@@ -178,41 +225,36 @@ class LibaumsRawBlockDeviceOpener(private val context: Context) {
      * Single-unit drives only, like the rest of this fallback. If UAS fails as well, its error
      * is thrown, with the Bulk-Only one beside it.
      */
-    private fun openOverUas(device: UsbDevice, setting: UsbInterface, bulkOnly: TransportGaveUp): RawBlockDevice {
+    private fun openOverUas(device: UsbDevice, setting: UsbInterface, raw: ByteArray?, first: Boolean): RawBlockDevice {
         val log = { line: String -> app.fayaz.otgmaster.OtgMasterState.log(line) }
-        log("USB: no answer over Bulk-Only; the drive also offers UAS (interface ${setting.id}, " +
-            "setting ${setting.alternateSetting}), trying that")
-        val raw = usbManager.openDevice(device)?.let { c -> try { c.rawDescriptors } finally { c.close() } }
+        log(if (first) "USB: Android's uas driver had the drive; opening it over UAS"
+            else "USB: no answer over Bulk-Only; trying UAS")
         var why = "no descriptors"
         val pipes = raw?.let { UasDescriptors.parse(it, setting.id) { reason -> why = reason } }
-        if (pipes == null) {
-            log("USB: UAS not usable: $why")
-            throw bulkOnly
-        }
+            ?: throw IOException("UAS not usable: $why").also { log("USB: ${it.message}") }
         if (pipes.maxStreams == 0) {
             // Below SuperSpeed, UAS has no streams and uses Read/Write Ready IUs instead,
             // which UasBlockDevice does not implement yet.
-            log("USB: UAS not usable: the drive is not at SuperSpeed (no streams)")
-            throw bulkOnly
+            throw IOException("UAS not usable: the drive is not at SuperSpeed (no streams)").also { log("USB: ${it.message}") }
         }
         val communication = try {
             UasCommunication(usbManager, device, setting, pipes)
         } catch (e: Exception) {
             log("USB: UAS could not be set up: ${app.fayaz.otgmaster.reasonOf(e)}")
-            e.addSuppressed(bulkOnly)
             throw e
         }
         try {
             val driver = UasBlockDevice(communication, 0)
-            driver.init()
+            // First choice: a short budget, so a failure reaches Bulk-Only in about 10 s.
+            if (first) driver.initTransferAttempts = QUICK_INIT_ATTEMPTS
+            try { driver.init() } finally { driver.initTransferAttempts = null }
             val opened = wrap(device, driver, communication, 0, 1,
                 "UAS, %d streams, max packet %d B".format(communication.streams, communication.inEndpoint.maxPacketSize))
             opened.probeTransferSize()
             return opened
         } catch (e: Exception) {
             communication.close()
-            log("USB: UAS failed too: ${app.fayaz.otgmaster.reasonOf(e)}")
-            e.addSuppressed(bulkOnly)
+            if (!first) log("USB: UAS failed too: ${app.fayaz.otgmaster.reasonOf(e)}")
             throw e
         }
     }

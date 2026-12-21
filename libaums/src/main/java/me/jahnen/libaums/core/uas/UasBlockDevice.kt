@@ -46,6 +46,14 @@ class UasBlockDevice(private val transport: UasTransport, private val lun: Byte)
     override var blocks: Long = 0
         private set
 
+    /**
+     * Attempts per command while [init] runs, or null for [MAX_ATTEMPTS]. The opener lowers
+     * it when UAS is tried before Bulk-Only, so a failure reaches Bulk-Only in about 10 s.
+     */
+    @Volatile
+    var initTransferAttempts: Int? = null
+    private var initializing = false
+
     private val status = ByteArray(STATUS_BUFFER)
     private var lastTag = 0
     private val maxTag = transport.streams.coerceIn(1, MAX_TAGS)
@@ -58,6 +66,15 @@ class UasBlockDevice(private val transport: UasTransport, private val lun: Byte)
     @Synchronized
     @Throws(IOException::class)
     override fun init() {
+        initializing = true
+        try {
+            initWithRetries()
+        } finally {
+            initializing = false
+        }
+    }
+
+    private fun initWithRetries() {
         var last: Exception? = null
         for (i in 0 until MAX_ATTEMPTS) {
             try {
@@ -154,7 +171,8 @@ class UasBlockDevice(private val transport: UasTransport, private val lun: Byte)
 
         val failures = mutableListOf<String>()
         var last: IOException? = null
-        for (attempt in 0 until MAX_ATTEMPTS) {
+        val attempts = initTransferAttempts?.takeIf { initializing }?.coerceIn(1, MAX_ATTEMPTS) ?: MAX_ATTEMPTS
+        for (attempt in 0 until attempts) {
             val tag = lastTag % maxTag + 1
             lastTag = tag
             try {

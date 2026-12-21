@@ -442,11 +442,21 @@ So the drive is used in UAS mode, the way Android left it.
   `ScsiRequestSenseResponse`, so it throws the same `SenseException`s. Stalls are cleared
   and retried, timeouts and BUSY retried, and after 6 attempts it throws
   `TransportGaveUp` with Bulk-Only's message. Tags rotate over at most 16 streams.
-- **When it is used:** Bulk-Only stays first: it is what every other drive has opened
-  with, and Linux keeps a long list of bridges whose UAS is broken. For a single-unit
-  drive that also lists a UAS setting, the Bulk-Only init gets 2 attempts per command
-  instead of 6 (about 10 s instead of 27), and on `TransportGaveUp` the opener switches
-  to UAS (`openOverUas`).
+- **When it is used:** before claiming a drive that lists a UAS setting, the opener asks
+  usbfs which kernel driver has the interface (`USBDEVFS_GETDRIVER`, no root needed) and
+  logs it. If it is `uas`, the drive goes to UAS first, with 2 attempts per command during
+  init, and to Bulk-Only only if that fails. Android's `uas` binds only when the host has
+  streams and the kernel does not list the drive as having broken UAS (Linux's
+  `unusual_uas.h` / `IGNORE_UAS`), so in that case the kernel has already vetted UAS for
+  this drive on this phone. A drive that `uas` does not have keeps Bulk-Only first: 2
+  attempts per command, then UAS on `TransportGaveUp`.
+- **Why not Bulk-Only first in every case:** the first test build did that. Giving up on
+  Bulk-Only releases the interface, `uas` binds again at once and starts its own commands,
+  and the app's UAS claim then cut one of them off. The drive answered none of the app's
+  UAS commands after that. Going to UAS first when `uas` has the drive means nothing is
+  released in between.
+- **Diagnostics:** a UAS timeout says how each of the three URBs ended, so the log tells a
+  drive that never took the Command IU from one that took it and never answered.
 
 Not implemented: UAS below SuperSpeed, which has no streams and uses Read Ready and Write
 Ready IUs instead; such a drive keeps the Bulk-Only error. Also not implemented: task

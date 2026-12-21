@@ -198,3 +198,19 @@ Java_me_jahnen_libaums_core_uas_UasNative_exchange(JNIEnv *env, jobject thiz, ji
     free(urbs); free(cbuf); free(sbuf); free(dbuf);
     return ret;
 }
+
+/*
+ * The name of the kernel driver bound to interface, or NULL when none is (ENODATA) or
+ * the call fails. Read before the app claims the interface: "uas" means Android's own
+ * driver had the drive, which it binds only when the host has streams and the drive is
+ * not on the kernel's list of devices whose UAS is broken.
+ */
+JNIEXPORT jstring JNICALL
+Java_me_jahnen_libaums_core_uas_UasNative_kernelDriver(JNIEnv *env, jobject thiz, jint fd, jint interface) {
+    struct usbdevfs_getdriver gd;
+    memset(&gd, 0, sizeof(gd));
+    gd.interface = (unsigned int) interface;
+    if (ioctl(fd, USBDEVFS_GETDRIVER, &gd) < 0) return NULL;
+    gd.driver[USBDEVFS_MAXDRIVERNAME] = 0;
+    return (*env)->NewStringUTF(env, gd.driver);
+}
