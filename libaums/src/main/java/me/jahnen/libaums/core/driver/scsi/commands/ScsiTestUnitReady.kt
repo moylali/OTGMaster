@@ -38,6 +38,9 @@ class ScsiTestUnitReady(lun: Byte) : CommandBlockWrapper(0, Direction.NONE, lun,
         buffer.put(OPCODE)
     }
 
+    // LOCAL PATCH (docs/VENDOR_FIXES.md V32): a name the release build's R8 cannot rename.
+    override fun toString() = "ScsiTestUnitReady"
+
     companion object {
 
         private const val LENGTH: Byte = 0x6

@@ -43,6 +43,9 @@ class ScsiInquiry(private val allocationLength: Byte, lun: Byte) : CommandBlockW
         }
     }
 
+    // LOCAL PATCH (docs/VENDOR_FIXES.md V32): a name the release build's R8 cannot rename.
+    override fun toString() = "ScsiInquiry [allocationLength=$allocationLength]"
+
     companion object {
         private const val LENGTH: Byte = 0x6
         private const val OPCODE: Byte = 0x12

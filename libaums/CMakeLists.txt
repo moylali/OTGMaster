@@ -12,7 +12,8 @@ add_library( errno-lib
 
 add_library( usb-lib
         SHARED
-        src/c/usb.c )
+        src/c/usb.c
+        src/c/uas.c )   # uas.c: LOCAL PATCH (docs/VENDOR_FIXES.md V32)
 
 target_link_options(errno-lib PRIVATE "-Wl,-z,max-page-size=16384")
 target_link_options(usb-lib PRIVATE "-Wl,-z,max-page-size=16384")

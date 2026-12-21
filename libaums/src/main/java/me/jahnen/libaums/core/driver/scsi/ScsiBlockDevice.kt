@@ -79,6 +79,19 @@ class ScsiBlockDevice(private val usbCommunication: UsbCommunication, private va
         private set
 
     /**
+     * LOCAL PATCH (docs/VENDOR_FIXES.md V32): how many times each command is tried while
+     * [init] runs, or null for the usual MAX_RECOVERY_ATTEMPTS + 1. The opener lowers it
+     * for a drive it can also open over UAS, so that one that answers nothing over
+     * Bulk-Only gives up after about 10 s instead of 27 s of Reset Recoveries that cannot
+     * help it (issue #304). Commands sent after init always get the full count.
+     */
+    @Volatile
+    var initTransferAttempts: Int? = null
+
+    /** Nesting depth of [init]: transferCommand calls init again on InitRequired. */
+    private var initDepth = 0
+
+    /**
      * Issues a SCSI Inquiry to determine the connected device. After that it is
      * checked if the unit is ready. Logs a warning if the unit is not ready.
      * Finally the capacity of the mass storage device is read.
@@ -98,6 +111,16 @@ class ScsiBlockDevice(private val usbCommunication: UsbCommunication, private va
      */
     @Throws(IOException::class)
     override fun init() {
+        initDepth++
+        try {
+            initWithRetries()
+        } finally {
+            initDepth--
+        }
+    }
+
+    @Throws(IOException::class)
+    private fun initWithRetries() {
         var lastException: Exception? = null
         for(i in 0..MAX_RECOVERY_ATTEMPTS) {
             try {
@@ -251,7 +274,11 @@ class ScsiBlockDevice(private val usbCommunication: UsbCommunication, private va
             failures.groupingBy { it }.eachCount().entries.joinToString("; ") { (m, n) -> if (n > 1) "$m (x$n)" else m } +
             "; Reset Recovery $resetsOk ok" +
             (if (resetErrors.isEmpty()) "" else ", ${resetErrors.size} failed: ${resetErrors.distinct().joinToString("; ")}")
-        for(i in 0..MAX_RECOVERY_ATTEMPTS) {
+        // LOCAL PATCH (docs/VENDOR_FIXES.md V32): a lower budget during init only, if the
+        // opener asked for one.
+        val attempts = initTransferAttempts?.takeIf { initDepth > 0 }
+            ?.coerceIn(1, MAX_RECOVERY_ATTEMPTS + 1) ?: (MAX_RECOVERY_ATTEMPTS + 1)
+        for(i in 0 until attempts) {
             inBuffer.limit(startLimit)
             inBuffer.position(startPosition)
             try {
@@ -316,7 +343,8 @@ class ScsiBlockDevice(private val usbCommunication: UsbCommunication, private va
         }
 
         UsbDiagnostics.report("libaums: $command gave up after ${summary()}")
-        throw IOException(
+        // LOCAL PATCH (docs/VENDOR_FIXES.md V32): a type of its own, same message.
+        throw TransportGaveUp(
             "MAX_RECOVERY_ATTEMPTS Exceeded while trying to transfer command to device, please reattach device and try again",
             lastException
         )

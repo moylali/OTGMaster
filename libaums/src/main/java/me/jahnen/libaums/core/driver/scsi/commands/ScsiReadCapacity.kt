@@ -35,6 +35,9 @@ class ScsiReadCapacity(lun: Byte) : CommandBlockWrapper(RESPONSE_LENGTH, Directi
         buffer.put(OPCODE)
     }
 
+    // LOCAL PATCH (docs/VENDOR_FIXES.md V32): a name the release build's R8 cannot rename.
+    override fun toString() = "ScsiReadCapacity"
+
     companion object {
 
         private const val RESPONSE_LENGTH = 0x8
