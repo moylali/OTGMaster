@@ -444,8 +444,8 @@ So the drive is used in UAS mode, the way Android left it.
   `TransportGaveUp` with Bulk-Only's message. Tags rotate over at most 16 streams.
 - **When it is used:** before claiming a drive that lists a UAS setting, the opener asks
   usbfs which kernel driver has the interface (`USBDEVFS_GETDRIVER`, no root needed) and
-  logs it. If it is `uas`, the drive goes to UAS first, with 2 attempts per command during
-  init, and to Bulk-Only only if that fails. Android's `uas` binds only when the host has
+  logs it. If it is `uas`, the drive is opened over UAS only, with 2 attempts per command
+  during init, after waiting for `uas` to be done with it (`UasSettle`, below). Android's `uas` binds only when the host has
   streams and the kernel does not list the drive as having broken UAS (Linux's
   `unusual_uas.h` / `IGNORE_UAS`), so in that case the kernel has already vetted UAS for
   this drive on this phone. A drive that `uas` does not have keeps Bulk-Only first: 2
@@ -455,6 +455,20 @@ So the drive is used in UAS mode, the way Android left it.
   and the app's UAS claim then cut one of them off. The drive answered none of the app's
   UAS commands after that. Going to UAS first when `uas` has the drive means nothing is
   released in between.
+- **When to claim (app, `UasSettle`):** UAS first was not enough. On the Retroid the open
+  still failed after a plug-in with the app running, and after Android started the app for
+  the plug-in. dmesg showed the app claiming 30 to 50 ms after `uas` bound, while `uas` had
+  a command open: `uas_zap_pending 0 uas-tag 1 inflight: CMD` is `uas_disconnect` logging a
+  command it sent and got no status for (`COMMAND_INFLIGHT`, set on submit, cleared by the
+  status IU). The app's INQUIRY was then taken and never answered. At some plug-ins
+  Android's UsbService also gets -71 reading the drive's strings, `uas`'s first command
+  sticks, and the kernel waits 5 s for it (`uas_pre_reset: timed out`), resets the drive and
+  binds `uas` again about 5.5 s after the plug-in. So, when `uas` has the drive, the opener
+  polls `USBDEVFS_GETDRIVER` and claims no sooner than 7 s after a plug-in or 1.5 s after the
+  app released a UAS drive itself, or 1 s after `uas` is seen binding again, whichever
+  applies last; while `uas` is unbound it keeps waiting, for at most 5 s past the deadline.
+  The Bulk-Only fallback after a UAS failure is gone for these drives: the interface is still
+  on the UAS setting, and its claim, 7 ms after the UAS release, cut off `uas` a second time.
 - **Diagnostics:** a UAS timeout says how each of the three URBs ended, so the log tells a
   drive that never took the Command IU from one that took it and never answered.
 
