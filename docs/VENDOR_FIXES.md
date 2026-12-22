@@ -403,6 +403,84 @@ Vendored fork of [magnusja/libaums](https://github.com/magnusja/libaums).
 | `FAT` | V29: `getChain` stops at a cluster the chain has already named, so a looping chain ends instead of growing until the process runs out of memory. `Fat32CorruptChainTest` | see below |
 | `FAT`, `Fat32FileSystem` | V30: free space when FSInfo holds no usable free cluster count (0xFFFFFFFF, "unknown", or a count past the volume): counted from FAT[0] once, kept in step by `alloc` and `free`, never written back. Upstream showed -1 cluster (0 B free) or terabytes. `Fat32FreeSpaceTest`, all three fail on the old code | see below |
 | `ScsiInquiryResponse`, `ScsiBlockDevice` | V31: the removable-medium bit is read correctly (upstream compared the signed byte with 0x80, so every unit read as fixed), and a removable unit that says its last block is 0xFFFFFFFF to both READ CAPACITY commands is taken as an empty card slot (`MediaNotInserted`). `LargeDiskScsiTest`, the empty-slot case fails on the old code | see below |
+| new `uas/` (`UasDescriptors`, `UasIu`, `UasBlockDevice`, `UasCommunication`, `UasNative`), `src/c/uas.c`, `ScsiBlockDevice`, new `TransportGaveUp`, the SCSI commands | V32: USB Attached SCSI at SuperSpeed, with bulk streams through usbfs, used by the app when a single-unit drive that also offers UAS does not answer Bulk-Only (#304). `ScsiBlockDevice` throws `TransportGaveUp` (an `IOException`, same message) for a command that got no answer and can take a lower per-command attempt budget during init; INQUIRY, TEST UNIT READY, READ CAPACITY(10) and REQUEST SENSE have a `toString`. `UasTest` | see below |
+
+## V32: a drive Android leaves in UAS mode did not open
+
+Issue #304 (Retroid Pocket 6, Android 13, Kingston XS1000 1 TB SSD, 0951:1780). The open
+failed with six "Could not read from device, result == -1" on the first INQUIRY, each
+followed by a Reset Recovery that succeeded.
+
+What was measured:
+- The drive offers Bulk-Only on setting 0 and UAS on setting 1 of interface 0.
+- On Linux it works over UAS, and over Bulk-Only after a fresh plug-in. Handed from
+  `uas` to `usb-storage` without a replug, it answered no INQUIRY until `usb-storage`
+  reset its port, and answered 15 ms after the reset.
+- On the Retroid, `uas` is bound at plug-in (`protocol 62 alt 1`) and reads the whole
+  drive. Test builds that reset the port and selected setting 0 with SET_INTERFACE did
+  not help: `dmesg` shows `uas` binding again when the app releases the interface and
+  during `USBDEVFS_RESET`, and talking UAS to the drive before the app claims it back.
+  usbfs has no `pre_reset`/`post_reset` hooks (`drivers/usb/core/devio.c`), so the
+  reset unbinds the app and `rebind_marked_interfaces` (`driver.c`) gives the interface
+  to `uas`. Without root the app cannot stop that, so it cannot get the drive in
+  Bulk-Only mode.
+
+So the drive is used in UAS mode, the way Android left it.
+
+- **Descriptors:** `UasDescriptors` reads the Pipe Usage descriptors (type 0x24) that
+  name the command, status, data-in and data-out pipes, and the SuperSpeed companion
+  descriptors that give each endpoint's stream count. Android's `UsbEndpoint` exposes
+  neither.
+- **Native:** `uas.c` allocates streams (`USBDEVFS_ALLOC_STREAMS`) on the status and data
+  pipes, and runs each command as three URBs in the order Linux's `uas` driver uses:
+  status, then data (both on the command's stream), then the Command IU. It reaps them
+  with `poll()` and `USBDEVFS_REAPURBNDELAY` under a 5 s timeout, and discards them on
+  timeout. URBs the kernel will not give back are leaked rather than freed, because the
+  kernel writes into them when they are reaped.
+- **SCSI:** `UasBlockDevice` sends the same commands as `ScsiBlockDevice`, reusing its
+  classes (the CDB is the bytes after the CBW header). A CHECK CONDITION goes through
+  `ScsiRequestSenseResponse`, so it throws the same `SenseException`s. Stalls are cleared
+  and retried, timeouts and BUSY retried, and after 6 attempts it throws
+  `TransportGaveUp` with Bulk-Only's message. Tags rotate over at most 16 streams.
+- **When it is used:** before claiming a drive that lists a UAS setting, the opener asks
+  usbfs which kernel driver has the interface (`USBDEVFS_GETDRIVER`, no root needed) and
+  logs it. If it is `uas`, the drive is opened over UAS only, with 2 attempts per command
+  during init, after waiting for `uas` to be done with it (`UasSettle`, below). Android's `uas` binds only when the host has
+  streams and the kernel does not list the drive as having broken UAS (Linux's
+  `unusual_uas.h` / `IGNORE_UAS`), so in that case the kernel has already vetted UAS for
+  this drive on this phone. A drive that `uas` does not have keeps Bulk-Only first: 2
+  attempts per command, then UAS on `TransportGaveUp`.
+- **Why not Bulk-Only first in every case:** the first test build did that. Giving up on
+  Bulk-Only releases the interface, `uas` binds again at once and starts its own commands,
+  and the app's UAS claim then cut one of them off. The drive answered none of the app's
+  UAS commands after that. Going to UAS first when `uas` has the drive means nothing is
+  released in between.
+- **When to claim (app, `UasSettle`):** UAS first was not enough. On the Retroid the open
+  still failed after a plug-in with the app running, and after Android started the app for
+  the plug-in. dmesg showed the app claiming 30 to 50 ms after `uas` bound, while `uas` had
+  a command open: `uas_zap_pending 0 uas-tag 1 inflight: CMD` is `uas_disconnect` logging a
+  command it sent and got no status for (`COMMAND_INFLIGHT`, set on submit, cleared by the
+  status IU). The app's INQUIRY was then taken and never answered. At some plug-ins
+  Android's UsbService also gets -71 reading the drive's strings, `uas`'s first command
+  sticks, and the kernel waits 5 s for it (`uas_pre_reset: timed out`), resets the drive and
+  binds `uas` again about 5.5 s after the plug-in. So, when `uas` has the drive, the opener
+  polls `USBDEVFS_GETDRIVER` and claims no sooner than 7 s after a plug-in or 1.5 s after the
+  app released a UAS drive itself, or 1 s after `uas` is seen binding again, whichever
+  applies last; while `uas` is unbound it keeps waiting, for at most 5 s past the deadline.
+  The Bulk-Only fallback after a UAS failure is gone for these drives: the interface is still
+  on the UAS setting, and its claim, 7 ms after the UAS release, cut off `uas` a second time.
+- **Diagnostics:** a UAS timeout says how each of the three URBs ended, so the log tells a
+  drive that never took the Command IU from one that took it and never answered.
+
+Not implemented: UAS below SuperSpeed, which has no streams and uses Read Ready and Write
+Ready IUs instead; such a drive keeps the Bulk-Only error. Also not implemented: task
+management (ABORT TASK, LOGICAL UNIT RESET) and more than one command at a time.
+
+`UasTest` covers parsing the XS1000's descriptor layout and a drive below SuperSpeed, the
+Command IU and Sense IU formats, and `UasBlockDevice` against a fake drive: init through
+a unit attention, reads and writes, a read into an array slice, tag rotation, a retried
+timeout and stall, BUSY, giving up, a medium error, a status for the wrong tag, and
+descriptor-format sense.
 
 ## V31: an empty card-reader slot opened as a 2 TiB drive
 

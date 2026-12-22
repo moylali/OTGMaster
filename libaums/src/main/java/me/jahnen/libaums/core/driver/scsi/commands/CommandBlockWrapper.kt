@@ -140,6 +140,17 @@ protected constructor(var dCbwDataTransferLength: Int,
      */
     open fun dynamicSizeFromPartialResponse(buffer: ByteBuffer) : Int { throw NotImplementedError("If dynamic length possible override in subclass") }
 
+    /**
+     * LOCAL PATCH (docs/VENDOR_FIXES.md V32): the default for a command without a name of
+     * its own. Object.toString gave the class name, which R8 renames in the release build,
+     * so reports said "S3.c@1078802 gave up" (#304, #289, #284). The opcode survives R8.
+     */
+    override fun toString(): String {
+        val cbw = ByteBuffer.allocate(31)
+        serialize(cbw)
+        return "SCSI command 0x%02x".format(cbw.get(15).toInt() and 0xFF)
+    }
+
     companion object {
 
         private const val D_CBW_SIGNATURE = 0x43425355

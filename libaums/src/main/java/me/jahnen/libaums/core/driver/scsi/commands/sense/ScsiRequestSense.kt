@@ -52,6 +52,9 @@ class ScsiRequestSense(private val allocationLength: Int, lun: Byte) :
         return buffer.get(SENSE_BYTE_ADDR).toInt() + SENSE_BYTE_ADDR + 1
     }
 
+    // LOCAL PATCH (docs/VENDOR_FIXES.md V32): a name the release build's R8 cannot rename.
+    override fun toString() = "ScsiRequestSense [allocationLength=$allocationLength]"
+
     companion object {
         private const val OPCODE: Byte = 0x3
         private const val LENGTH: Byte = 0x6

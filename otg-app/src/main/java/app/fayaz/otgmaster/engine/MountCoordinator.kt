@@ -1053,6 +1053,7 @@ object MountCoordinator {
                     permissionAnswered(device, intent.getBooleanExtra(android.hardware.usb.UsbManager.EXTRA_PERMISSION_GRANTED, false))
                 android.content.Intent.ACTION_USER_PRESENT -> screen?.userPresent()
                 android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                    app.fayaz.otgmaster.usb.UasSettle.pluggedIn()
                     forgetEjected(device)
                     usbWaitSince = 0L
                     screen?.usbAttached()

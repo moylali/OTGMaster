@@ -595,6 +595,8 @@ class LibaumsRawBlockDevice(
             if (closed) return
             closed = true
             communication.close()
+            // Android's uas driver binds again at once and scans the drive; see UasSettle.
+            if (communication is me.jahnen.libaums.core.uas.UasCommunication) UasSettle.released()
         }
     }
 

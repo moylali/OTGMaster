@@ -73,8 +73,15 @@ object ScreenRelay : MountCoordinator.Screen {
         synchronized(lock) { if (this.token == token) this.started = started }
     }
 
-    /** Android started a screen for a USB plug-in (it is the default app for the drive). */
-    fun usbLaunch() { usbLaunchAt = android.os.SystemClock.elapsedRealtime() }
+    /**
+     * Android started a screen for a USB plug-in (it is the default app for the drive). Also a
+     * plug-in for [app.fayaz.otgmaster.usb.UasSettle]: when this process was started for it, the
+     * engine's receiver was not registered yet and did not hear the broadcast.
+     */
+    fun usbLaunch() {
+        usbLaunchAt = android.os.SystemClock.elapsedRealtime()
+        app.fayaz.otgmaster.usb.UasSettle.pluggedIn(usbLaunchAt)
+    }
 
     /**
      * Whether a plug-in at [pluggedAt] reached the app: Android started a screen for the drive (the

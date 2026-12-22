@@ -1,7 +1,2 @@
-• New: Mac drives formatted HFS+ open read-only
-• Fixed: LUKS2 drives from Linux with 4096-byte sectors did not open, or showed damaged files
-• Fixed: some BitLocker drives from Windows opened as FAT32 without asking for the password
-• Fixed: card readers with several slots find a card in any slot
-• Fixed: a write-protected drive, or a volume an interrupted Encrypt left empty, now says so
-• Fixed: "busy" errors in long copies; unplugged drives staying listed
-• New: app icon
+• Fixed: some fast USB SSDs, such as the Kingston XS1000, did not open on devices where Android uses them over UAS
+• Fixed: "Report issue" logs name the USB command that failed
