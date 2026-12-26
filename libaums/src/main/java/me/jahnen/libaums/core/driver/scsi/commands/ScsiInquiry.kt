@@ -43,6 +43,10 @@ class ScsiInquiry(private val allocationLength: Byte, lun: Byte) : CommandBlockW
         }
     }
 
+    // LOCAL PATCH (docs/VENDOR_FIXES.md V32): a readable name in the app's log; the release
+    // build renames classes, so the inherited toString gave "S3.c@1078802" (#304).
+    override fun toString() = "INQUIRY (allocation length ${allocationLength.toInt() and 0xFF})"
+
     companion object {
         private const val LENGTH: Byte = 0x6
         private const val OPCODE: Byte = 0x12
