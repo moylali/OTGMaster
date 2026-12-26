@@ -2239,6 +2239,9 @@ object MountCoordinator {
                         opened.blockDevice.readBlocks(c.startBlock, minOf(4L, opened.blockDevice.blockCount - c.startBlock).toInt()))
                 }.getOrDefault(DetectedFilesystem.Unknown)
             }.forEach { skipped += "$displayName · $it" }
+            app.fayaz.otgmaster.fs.SkippedPartitions.guessed(all, opened.blockDevice.blockSize, ::formatSizeForLog) { c ->
+                runCatching { opened.blockDevice.readBlocks(c.startBlock, 1) }.getOrNull()
+            }.forEach { skipped += "$displayName · $it" }
             app.fayaz.otgmaster.UsbDeviceCandidate(opened.deviceKey, displayName, opened.blockDevice, unlockable, plain, all.size - unlockable.size)
         }
         return ProbeRun(devices, notOpened, skipped, androidHad)
