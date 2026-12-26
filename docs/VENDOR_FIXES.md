@@ -403,6 +403,24 @@ Vendored fork of [magnusja/libaums](https://github.com/magnusja/libaums).
 | `FAT` | V29: `getChain` stops at a cluster the chain has already named, so a looping chain ends instead of growing until the process runs out of memory. `Fat32CorruptChainTest` | see below |
 | `FAT`, `Fat32FileSystem` | V30: free space when FSInfo holds no usable free cluster count (0xFFFFFFFF, "unknown", or a count past the volume): counted from FAT[0] once, kept in step by `alloc` and `free`, never written back. Upstream showed -1 cluster (0 B free) or terabytes. `Fat32FreeSpaceTest`, all three fail on the old code | see below |
 | `ScsiInquiryResponse`, `ScsiBlockDevice` | V31: the removable-medium bit is read correctly (upstream compared the signed byte with 0x80, so every unit read as fixed), and a removable unit that says its last block is 0xFFFFFFFF to both READ CAPACITY commands is taken as an empty card slot (`MediaNotInserted`). `LargeDiskScsiTest`, the empty-slot case fails on the old code | see below |
+| `ScsiInquiry`, `ScsiTestUnitReady`, `ScsiReadCapacity`, `ScsiRequestSense` | V32: each has a `toString` naming the command, so a failure in the app's log says which one. The release build renames classes, and these four had none of their own. `ScsiCommandNamesTest`, both cases fail on the old code. No behaviour change | see below |
+
+## V32: the app's log did not name the command that failed
+
+Issue #304's report said `libaums: S3.c@1078802 gave up after 6 failed attempt(s)`. V22
+puts the command in that line with `$command`, but INQUIRY, TEST UNIT READY, READ
+CAPACITY(10) and REQUEST SENSE had no `toString`, so the line showed the inherited one:
+the class name, which R8 shortens in the release build, and a hash code. Only the 0.5.5
+mapping file showed that `S3.c` was `ScsiInquiry`, the first command the opener sends, so
+the drive had answered nothing at all. READ(10), WRITE(10) and the 16-byte commands already
+had names.
+
+Each of the four now names itself: `INQUIRY (allocation length 36)`, `TEST UNIT READY`,
+`READ CAPACITY(10)`, `REQUEST SENSE (allocation length 18)`.
+
+`ScsiCommandNamesTest`: the four names, and a fake drive that takes every command and
+answers none, whose "gave up" line must start with `libaums: INQUIRY` and hold no `@`.
+Both fail on the old code.
 
 ## V31: an empty card-reader slot opened as a 2 TiB drive
 
