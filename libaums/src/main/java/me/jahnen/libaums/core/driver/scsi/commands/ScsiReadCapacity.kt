@@ -35,6 +35,10 @@ class ScsiReadCapacity(lun: Byte) : CommandBlockWrapper(RESPONSE_LENGTH, Directi
         buffer.put(OPCODE)
     }
 
+    // LOCAL PATCH (docs/VENDOR_FIXES.md V32): a readable name in the app's log; the release
+    // build renames classes, so the inherited toString gave "S3.c@1078802" (#304).
+    override fun toString() = "READ CAPACITY(10)"
+
     companion object {
 
         private const val RESPONSE_LENGTH = 0x8
