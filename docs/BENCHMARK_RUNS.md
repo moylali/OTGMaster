@@ -33,6 +33,33 @@ to a row here.
 
 ---
 
+## Commit hashes after the merge of #313
+
+Rebase-merged, one commit, on top of #312. The PR was tested at `1489e99` on `9aabacd`; the rebase added only #312's commit, which touches none of the same files.
+
+| In the PR | On `main` | |
+|---|---|---|
+| `1489e99` | `dee4819` | probe: log why a partition with no recognised filesystem is offered for unlock |
+
+## Commit hashes after the merge of #312
+
+Rebase-merged, one commit.
+
+| In the PR | On `main` | |
+|---|---|---|
+| `566a7ac` | `eeae63e` | libaums: name INQUIRY, TEST UNIT READY, READ CAPACITY and REQUEST SENSE in the log |
+
+## Commit hashes after the merge of #302
+
+Rebase-merged, four commits: three verifier fixes and the hash table for #301.
+
+| In the PR | On `main` | |
+|---|---|---|
+| `59ae72f` | `4c53c99` | verify_matrix_drive: mount APFS under /run/user, not beside the images |
+| `3b2398e` | `b4f3fc5` | volume_baseline: write the compare capture beside the baselines, and remove it |
+| `7a6d30a` | `db96238` | verify_matrix_drive: report a vold superblock touch on plain ext2/ext3 as an Android mount |
+| `5f0f1e9` | `9aabacd` | docs: hash table for #301 |
+
 ## Commit hashes after the merge of #301
 
 Rebase-merged, one commit: the version bump after the v0.5.5 tag.
